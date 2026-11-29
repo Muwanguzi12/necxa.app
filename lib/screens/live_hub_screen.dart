@@ -1,3 +1,4 @@
+import '../utils/necxa_user.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -402,10 +403,10 @@ class _LiveHubScreenState extends State<LiveHubScreen> {
   }
 
   Widget _buildStreamCard(Map<String, dynamic> stream) {
-    final hostName = (stream['hostName'] ??
-            (stream['metadata'] as Map?)?['hostName'] ??
-            'Creator')
-        .toString();
+    final hostName = NecxaUser.name(
+      stream['metadata'] ?? stream,
+      fallback: 'Necxa User',
+    );
     final avatar = (stream['avatar'] ??
             (stream['metadata'] as Map?)?['avatar'])
         ?.toString();

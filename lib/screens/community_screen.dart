@@ -1859,29 +1859,14 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
 
   // ── Smart & Lazy Metadata Destination Resolvers ──
   String get creatorName {
-    final pName = _profile?['display_name'] ?? _profile?['name'] ?? _profile?['username'];
-    if (pName != null && pName.toString().trim().isNotEmpty) {
-      return pName.toString().trim();
-    }
-    final embedded = widget.post['profiles'] ??
-        widget.post['author'] ??
-        widget.post['user'] ??
-        widget.post['creator'];
-    if (embedded is Map) {
-      final eName = embedded['display_name'] ?? embedded['name'] ?? embedded['username'];
-      if (eName != null && eName.toString().trim().isNotEmpty) {
-        return eName.toString().trim();
-      }
-    }
-    final direct = widget.post['creator_name'] ??
-        widget.post['author_name'] ??
-        widget.post['display_name'] ??
-        widget.post['username'] ??
-        widget.post['user_name'];
-    if (direct != null && direct.toString().trim().isNotEmpty) {
-      return direct.toString().trim();
-    }
-    return 'Creator';
+    return NecxaUser.name(
+      _profile ??
+          widget.post['profiles'] ??
+          widget.post['author'] ??
+          widget.post['user'] ??
+          widget.post['creator'] ??
+          widget.post,
+    );
   }
 
   String? get creatorAvatarUrl {
@@ -3721,7 +3706,7 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
   }
 
   Widget _buildExpandedPanel() {
-    final username = _profile?['display_name'] ?? 'Necxa User';
+    final username = creatorName;
     final description = widget.post['content'] ?? 'it’s so wonderful';
 
     return Container(
@@ -3788,7 +3773,7 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
 
                     widget.state.openCreatorChat(
                       authorId,
-                      _profile?['display_name'] ?? 'Creator',
+                      creatorName,
                       _profile?['photo_url'],
                       initialContextText: "Hi! I saw your post: $shortTitle",
                       context: 'social',
@@ -4385,7 +4370,7 @@ class _ShopReelItemState extends State<_ShopReelItem>
     final prof = (rawProf is List && rawProf.isNotEmpty)
         ? rawProf[0]
         : (rawProf is Map ? rawProf : null);
-    final vendorName = prof?['display_name'] ?? prof?['full_name'] ?? 'Vendor';
+    final vendorName = NecxaUser.name(prof ?? widget.listing);
 
     return Stack(
       fit: StackFit.expand,
@@ -4519,7 +4504,7 @@ class _ShopReelItemState extends State<_ShopReelItem>
                           widget.listing['lister_id'];
                       if (authorId != null) {
                         final vendorName =
-                            widget.listing['lister_name'] ?? 'Vendor';
+                            NecxaUser.name(widget.listing);
                         final vendorAvatar = widget.listing['lister_avatar'];
                         final title = widget.listing['title'] ?? 'your item';
 
@@ -4958,7 +4943,7 @@ class _ShopReelItemState extends State<_ShopReelItem>
   Widget _buildAvatar() {
     // 🚀 LOCAL-FIRST: Prioritize denormalized data from SQLite
     final String photoUrl = widget.listing['lister_avatar'] ?? '';
-    final String username = widget.listing['lister_name'] ?? 'Vendor';
+    final String username = NecxaUser.name(widget.listing);
 
     return ScaleTransition(
       scale: Tween(begin: 1.0, end: 1.05).animate(
@@ -5068,7 +5053,7 @@ class _ShopReelItemState extends State<_ShopReelItem>
     final prof = (rawProf is List && rawProf.isNotEmpty)
         ? rawProf[0]
         : (rawProf is Map ? rawProf : null);
-    final username = prof?['display_name'] ?? prof?['full_name'] ?? 'Vendor';
+    final username = NecxaUser.name(prof ?? widget.listing);
 
     return Container(
       height: 46,
@@ -5125,7 +5110,7 @@ class _ShopReelItemState extends State<_ShopReelItem>
                     final title = widget.listing['title'] ?? 'your item';
                     widget.state.openCreatorChat(
                       authorId!,
-                      prof?['display_name'] ?? prof?['full_name'] ?? 'Vendor',
+                      username,
                       prof?['photo_url'] ?? prof?['avatar_url'],
                       initialContextText: "Hi! I am interested in: $title",
                       context: 'vendor',

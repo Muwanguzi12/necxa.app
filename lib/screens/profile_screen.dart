@@ -278,17 +278,43 @@ class _ProfileScreenState extends State<ProfileScreen>
           ListenableBuilder(
             listenable: widget.state,
             builder: (context, _) {
-              final name = widget.state.myDisplayName
-                  ?? widget.state.myUsername
-                  ?? widget.state.user?.email?.split('@').first.toUpperCase()
-                  ?? 'NECXA USER';
-              return Text(
-                name.toUpperCase(),
-                style: syne(
-                  sz: 32,
-                  w: FontWeight.w900,
-                  ls: -1,
-                  fs: FontStyle.italic,
+              final name = NecxaUser.name(
+                widget.state.myProfile,
+                email: widget.state.user?.email,
+              );
+              return GestureDetector(
+                onTap: _showEditNameSheet,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        name.toUpperCase(),
+                        style: syne(
+                          sz: 30,
+                          w: FontWeight.w900,
+                          ls: -1,
+                          fs: FontStyle.italic,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: C.brand.withValues(alpha: 0.12),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: C.brand.withValues(alpha: 0.35),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Icon(Icons.edit_rounded, size: 14, color: C.brand),
+                    ),
+                  ],
                 ),
               );
             },
@@ -358,6 +384,146 @@ class _ProfileScreenState extends State<ProfileScreen>
             },
           ),
         ],
+      ),
+    );
+  }
+
+  void _showEditNameSheet() {
+    final currentName = widget.state.myDisplayName ?? '';
+    final controller = TextEditingController(text: currentName);
+    bool isSaving = false;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
+          ),
+          child: Container(
+            decoration: BoxDecoration(
+              color: C.card,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border.all(color: C.border),
+            ),
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Set Public Profile Name',
+                      style: syne(sz: 18, w: FontWeight.bold),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: isSaving ? null : () => Navigator.pop(sheetCtx),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'This name represents you uniformly across your profile, community chats, vendor store, and video posts.',
+                  style: dm(c: C.dim, sz: 12),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: controller,
+                  enabled: !isSaving,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.words,
+                  maxLength: 35,
+                  style: dm(c: C.text, sz: 15, w: FontWeight.w600),
+                  decoration: InputDecoration(
+                    hintText: 'Enter your public profile name...',
+                    hintStyle: dm(c: C.dim, sz: 13),
+                    filled: true,
+                    fillColor: C.bg,
+                    counterText: '',
+                    prefixIcon: Icon(Icons.person_outline_rounded, color: C.brand, size: 20),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: C.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: C.brand),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: C.brand,
+                      disabledBackgroundColor: C.brand.withValues(alpha: .4),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            final newName = controller.text.trim();
+                            if (newName.isEmpty) return;
+                            setSheetState(() => isSaving = true);
+                            try {
+                              final ok = await widget.state.updateProfileName(newName);
+                              if (ctx.mounted) {
+                                Navigator.pop(sheetCtx);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? 'Public profile name updated uniformly!'
+                                          : 'Could not sync name to server, updated locally.',
+                                    ),
+                                    backgroundColor: ok ? const Color(0xFF00E5FF) : Colors.amber,
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setSheetState(() => isSaving = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Failed to update name: $e'),
+                                    backgroundColor: Colors.redAccent,
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                    child: isSaving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.black,
+                            ),
+                          )
+                        : Text(
+                            'Save Public Name',
+                            style: syne(
+                              sz: 14,
+                              w: FontWeight.bold,
+                              c: Colors.black,
+                            ),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

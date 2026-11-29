@@ -40,7 +40,7 @@ class EditorExportService {
     required File sourceVideo,
     String projectName = 'Project',
     String description = '',
-    String creatorName = 'Creator',
+    String creatorName = 'Necxa User',
     String copyright = 'All rights reserved',
     String platform = 'NECXA Platform',
     bool rightsConfirmed = false,

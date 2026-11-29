@@ -821,6 +821,72 @@ class AppState extends ChangeNotifier {
     return success;
   }
 
+  Future<bool> updateProfileName(String newName) async {
+    if (user == null) return false;
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.length > 50) return false;
+
+    bool success = true;
+    final payload = {
+      'display_name': trimmed,
+      'full_name': trimmed,
+    };
+
+    // 1. Update Supabase profiles table
+    try {
+      await social.updateProfile(user!.id, payload);
+    } catch (e) {
+      debugPrint('Error updating profile name in Supabase: $e');
+      success = false;
+    }
+
+    // 2. Update Supabase Auth user metadata
+    try {
+      await Supabase.instance.client.auth.updateUser(
+        UserAttributes(
+          data: {
+            'display_name': trimmed,
+            'full_name': trimmed,
+            'name': trimmed,
+          },
+        ),
+      );
+    } catch (e) {
+      debugPrint('Error updating auth metadata: $e');
+    }
+
+    // 3. Update in-memory profile
+    if (myProfile != null) {
+      myProfile!['display_name'] = trimmed;
+      myProfile!['full_name'] = trimmed;
+    }
+
+    // 4. Update local SQLite cache
+    final localDb = LocalDbService();
+    await localDb.database
+        .then(
+          (db) => db.update(
+            'social_profiles',
+            {'display_name': trimmed},
+            where: 'id = ?',
+            whereArgs: [user!.id],
+          ),
+        )
+        .catchError((_) => 0);
+
+    // 5. Invalidate feed cache if processor is available
+    try {
+      await Supabase.instance.client.functions.invoke(
+        'clever-processor',
+        body: {'action': 'clear-feed-cache'},
+      );
+    } catch (_) {}
+
+    notify();
+    return success;
+  }
+
   // ── Live Streaming State ──
   String? activeLiveChannel;
   bool isLiveHosting = false;

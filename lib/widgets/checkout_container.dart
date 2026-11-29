@@ -1298,7 +1298,7 @@ class _CheckoutContainerState extends State<CheckoutContainer> {
                   style: syne(sz: 14, w: FontWeight.bold, c: C.text),
                 ),
                 Text(
-                  'by ${widget.listing['lister_name'] ?? 'Vendor'}',
+                  'by ${NecxaUser.name(widget.listing)}',
                   style: dm(sz: 11, c: C.dim),
                 ),
                 SizedBox(height: 4),

@@ -19,26 +19,11 @@ class PublicProfileScreen extends StatefulWidget {
 
 String resolvePublicProfileName(Profile profile, AppState state) {
   final isMe = state.user?.id == profile.id;
-  final fn = profile.fullName?.trim();
-  if (fn != null && fn.isNotEmpty && fn != 'NECXA NODE' && fn != 'Necxa User' && fn != 'Necxa Member') {
-    return fn;
-  }
   if (isMe) {
-    final myFn = state.myProfile?['full_name']?.toString().trim();
-    if (myFn != null && myFn.isNotEmpty && myFn != 'NECXA NODE') return myFn;
-    final metaFn = state.user?.userMetadata?['full_name']?.toString().trim() ??
-        state.user?.userMetadata?['display_name']?.toString().trim() ??
-        state.user?.userMetadata?['name']?.toString().trim();
-    if (metaFn != null && metaFn.isNotEmpty) return metaFn;
+    final myName = NecxaUser.name(state.myProfile, email: state.user?.email);
+    if (myName.isNotEmpty) return myName;
   }
-  final un = profile.username.trim();
-  if (un.isNotEmpty && un != 'node' && un != 'user' && un != 'member') {
-    return un;
-  }
-  if (isMe && state.user?.email != null) {
-    return state.user!.email!.split('@').first;
-  }
-  return 'Member';
+  return NecxaUser.name(profile);
 }
 
 String _formatTier(String? tier) {

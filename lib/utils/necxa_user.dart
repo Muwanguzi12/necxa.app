@@ -1,67 +1,142 @@
-/// Utility helpers for resolving Necxa user display names consistently.
-///
-/// Priority chain for names:
-///   full_name → display_name → username → email prefix → 'Necxa User'
-///
-/// Never returns: 'Unknown User', 'User', 'John Doe', 'Anonymous', 'USER'
+/// Utility helpers for resolving Necxa user display names uniformly across the ecosystem:
+/// Private Profile, Public Profile, Community Chats, Vendor Hub, and Content Creator feeds.
 library necxa_user;
+
+import '../data.dart';
 
 class NecxaUser {
   NecxaUser._();
 
-  static const _fallback = 'Necxa User';
+  static const _defaultFallback = 'Necxa User';
 
-  /// Resolves the best display name from a profile map (or any data map).
+  /// Resolves the unified display name consistently across the entire Necxa ecosystem.
+  /// Priority:
+  ///   1. display_name / full_name / name
+  ///   2. vendor_name / store_name / creator_name / author_name / lister_name
+  ///   3. username (without '@')
+  ///   4. email prefix (e.g. 'alex' from 'alex@gmail.com')
+  ///   5. fallback ('Necxa User')
   ///
-  /// Pass the raw profile map from Supabase, AppState.myProfile, etc.
-  static String name(Map<String, dynamic>? profile, {String? email}) {
+  /// Rejects disparate legacy placeholders like 'Creator', 'Member', 'agent',
+  /// 'Viewer', 'NECXA NODE', 'User', ensuring a uniform name everywhere.
+  static String name(
+    dynamic data, {
+    String? email,
+    String? fallback,
+  }) {
+    if (data == null && (email == null || email.isEmpty)) {
+      return fallback ?? _defaultFallback;
+    }
+
+    if (data is String) {
+      final s = data.trim();
+      if (s.isNotEmpty && !_isGenericPlaceholder(s)) return s;
+    }
+
+    if (data is Profile) {
+      final fn = data.fullName?.trim();
+      if (fn != null && fn.isNotEmpty && !_isGenericPlaceholder(fn)) {
+        return fn;
+      }
+      final an = data.artistName?.trim();
+      if (an != null && an.isNotEmpty && !_isGenericPlaceholder(an)) {
+        return an;
+      }
+      final un = data.username.trim().replaceFirst('@', '');
+      if (un.isNotEmpty && !_isGenericPlaceholder(un)) {
+        return un;
+      }
+      if (email != null && email.isNotEmpty) {
+        return email.split('@').first.trim();
+      }
+      return fallback ?? _defaultFallback;
+    }
+
+    Map<String, dynamic>? map;
+    if (data is Map<String, dynamic>) {
+      map = data;
+    } else if (data is Map) {
+      map = Map<String, dynamic>.from(data);
+    }
+
     final candidates = [
-      profile?['full_name'],
-      profile?['display_name'],
-      profile?['username'],
-      // strip leading @ if stored with it
-      if (profile?['username'] != null)
-        (profile!['username'] as String).replaceFirst('@', ''),
-      // email prefix as last resort
-      if (email != null && email.isNotEmpty) email.split('@').first,
-      if (profile?['email'] != null)
-        (profile!['email'] as String).split('@').first,
+      map?['display_name'],
+      map?['full_name'],
+      map?['name'],
+      map?['vendor_name'],
+      map?['creator_name'],
+      map?['author_name'],
+      map?['lister_name'],
+      map?['user_name'],
+      map?['username'],
+      if (map?['username'] != null)
+        map!['username'].toString().replaceFirst('@', ''),
+      if (map?['email'] != null)
+        map!['email'].toString().split('@').first,
+      if (email != null && email.isNotEmpty)
+        email.split('@').first,
     ];
+
     for (final c in candidates) {
       final s = c?.toString().trim();
-      if (s != null && s.isNotEmpty) return s;
+      if (s != null && s.isNotEmpty && !_isGenericPlaceholder(s)) {
+        return s;
+      }
     }
-    return _fallback;
+
+    return fallback ?? _defaultFallback;
+  }
+
+  static bool _isGenericPlaceholder(String s) {
+    final lower = s.toLowerCase().trim();
+    return lower == 'creator' ||
+        lower == 'member' ||
+        lower == 'necxa user' ||
+        lower == 'necxa member' ||
+        lower == 'necxa node' ||
+        lower == 'agent' ||
+        lower == 'viewer' ||
+        lower == 'user' ||
+        lower == 'unknown user' ||
+        lower == 'anonymous' ||
+        lower == 'node';
   }
 
   /// Like [name] but returns null instead of the fallback when no name found.
-  /// Useful for conditionally showing a placeholder avatar initial.
-  static String? nameOrNull(Map<String, dynamic>? profile, {String? email}) {
+  static String? nameOrNull(dynamic profile, {String? email}) {
     final resolved = name(profile, email: email);
-    return resolved == _fallback ? null : resolved;
+    return _isGenericPlaceholder(resolved) ? null : resolved;
   }
 
   /// Returns just the first word (first name) of the resolved display name.
-  static String firstName(Map<String, dynamic>? profile, {String? email}) {
-    return name(profile, email: email).split(' ').first;
+  static String firstName(dynamic profile, {String? email, String? fallback}) {
+    return name(profile, email: email, fallback: fallback).split(' ').first;
   }
 
-  /// Resolves the avatar URL from a profile map.
-  static String? avatar(Map<String, dynamic>? profile) {
-    final candidates = [
-      profile?['avatar_url'],
-      profile?['photo_url'],
-      profile?['avatar'],
-    ];
-    for (final c in candidates) {
-      final s = c?.toString().trim();
-      if (s != null && s.isNotEmpty) return s;
+  /// Resolves the avatar URL from a profile map or Profile instance.
+  static String? avatar(dynamic profile) {
+    if (profile is Profile) {
+      final a = profile.avatarUrl?.trim();
+      return (a != null && a.isNotEmpty) ? a : null;
+    }
+    if (profile is Map) {
+      final candidates = [
+        profile['avatar_url'],
+        profile['photo_url'],
+        profile['avatar'],
+        profile['author_avatar'],
+        profile['profile_photo'],
+      ];
+      for (final c in candidates) {
+        final s = c?.toString().trim();
+        if (s != null && s.isNotEmpty) return s;
+      }
     }
     return null;
   }
 
   /// Returns the initial letter to use in an avatar placeholder.
-  static String initial(Map<String, dynamic>? profile, {String? email}) {
+  static String initial(dynamic profile, {String? email}) {
     final n = name(profile, email: email);
     return n.isNotEmpty ? n[0].toUpperCase() : 'N';
   }

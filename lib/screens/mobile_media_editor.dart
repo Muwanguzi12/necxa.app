@@ -6916,7 +6916,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           : projectName,
       description: description,
       creatorName:
-          widget.state.currentProfile?['full_name']?.toString() ?? 'Creator',
+          widget.state.myDisplayName ?? 'Necxa User',
       rightsConfirmed: rightsConfirmed,
       tracks: _tracks,
       onStage: (stage) {

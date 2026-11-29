@@ -96,7 +96,7 @@ class _CreatorChatDetailScreenState extends State<CreatorChatDetailScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  room?.otherName ?? 'Creator',
+                  room?.displayName ?? 'Necxa User',
                   style: syne(sz: 14, w: FontWeight.bold),
                 ),
                 Text(

@@ -1,3 +1,4 @@
+import '../utils/necxa_user.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import 'package:flutter/foundation.dart';
@@ -876,11 +877,7 @@ class LocalDbService {
       batch.insert('shop_listings', {
         'id': l['id'],
         'user_id': l['user_id'] ?? l['lister_id'],
-        'lister_name':
-            l['lister_name'] ??
-            profile?['display_name'] ??
-            profile?['full_name'] ??
-            'Vendor',
+        'lister_name': NecxaUser.name(profile ?? l),
         'lister_avatar':
             l['lister_avatar'] ??
             profile?['photo_url'] ??

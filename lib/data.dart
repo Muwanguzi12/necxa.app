@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+export 'utils/necxa_user.dart';
 
 // ── Models ────────────────────────────────────────────────────
 
@@ -104,16 +105,7 @@ class Profile {
     final rawUsername = m['username'];
     final rawEmail = m['email']?.toString();
 
-    String resolvedFullName = '';
-    if (rawName != null && rawName.toString().trim().isNotEmpty && rawName.toString().trim() != 'NECXA NODE') {
-      resolvedFullName = rawName.toString().trim();
-    } else if (rawUsername != null && rawUsername.toString().trim().isNotEmpty && rawUsername.toString().trim() != 'node') {
-      resolvedFullName = rawUsername.toString().trim();
-    } else if (rawEmail != null && rawEmail.contains('@')) {
-      resolvedFullName = rawEmail.split('@').first;
-    } else {
-      resolvedFullName = 'Necxa Member';
-    }
+    final resolvedFullName = NecxaUser.name(m);
 
     String resolvedUsername = '';
     if (rawUsername != null && rawUsername.toString().trim().isNotEmpty && rawUsername.toString().trim() != 'node') {
@@ -123,7 +115,7 @@ class Profile {
     } else if (rawEmail != null && rawEmail.contains('@')) {
       resolvedUsername = rawEmail.split('@').first;
     } else {
-      resolvedUsername = 'member';
+      resolvedUsername = 'user';
     }
 
     final rawTrust = m['trust_score'];

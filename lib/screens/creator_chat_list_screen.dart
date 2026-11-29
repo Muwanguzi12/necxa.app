@@ -442,7 +442,7 @@ class _CreatorChatTile extends StatelessWidget {
                   Row(
                     children: [
                       Text(
-                        room.otherName ?? 'Creator',
+                        room.displayName,
                         style: syne(sz: 16, w: FontWeight.bold),
                       ),
                       const SizedBox(width: 8),

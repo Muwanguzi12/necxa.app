@@ -1,3 +1,4 @@
+import '../utils/necxa_user.dart';
 // ─── Chat Models — aligned to production schema (direct_chat_rooms / direct_messages)
 
 class ChatRoom {
@@ -29,8 +30,7 @@ class ChatRoom {
       final label = metadata?['conversation_label']?.toString().trim();
       return label == null || label.isEmpty ? 'Necxa Support' : label;
     }
-    final name = otherName?.trim();
-    return name == null || name.isEmpty ? 'Necxa User' : name;
+    return NecxaUser.name(otherName);
   }
 
   ChatRoom({
