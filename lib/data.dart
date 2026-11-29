@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'utils/necxa_user.dart';
 export 'utils/necxa_user.dart';
 
 // ── Models ────────────────────────────────────────────────────
