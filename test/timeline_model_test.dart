@@ -51,6 +51,125 @@ void main() {
     });
   });
 
+  group('Track-aware active clip resolution', () {
+    test('preserves track identity and deterministic project ordering', () {
+      TimelineClip makeClip(String id) => TimelineClip(
+        id: id,
+        start: Duration.zero,
+        duration: const Duration(seconds: 5),
+        operation: TrimOperation(
+          start: Duration.zero,
+          end: const Duration(seconds: 5),
+          maxDuration: const Duration(seconds: 5),
+        ),
+      );
+
+      final tracks = <TimelineTrack>[
+        TimelineTrack(
+          id: 'video-background',
+          type: TrackType.video,
+          label: 'Background',
+          icon: Icons.videocam,
+          clips: [makeClip('background-clip')],
+        ),
+        TimelineTrack(
+          id: 'video-foreground',
+          type: TrackType.video,
+          label: 'Foreground',
+          icon: Icons.videocam,
+          clips: [makeClip('foreground-clip'), makeClip('second-foreground-clip')],
+        ),
+        TimelineTrack(
+          id: 'image-overlay',
+          type: TrackType.images,
+          label: 'Image overlay',
+          icon: Icons.image,
+          clips: [makeClip('image-clip')],
+        ),
+      ];
+
+      final active = TimelinePlaybackController.resolve(
+        tracks,
+        const Duration(seconds: 2),
+      );
+      final videoEntries = active.entriesOfType(TrackType.video).toList();
+
+      expect(videoEntries.map((entry) => entry.clip.id), [
+        'background-clip',
+        'foreground-clip',
+        'second-foreground-clip',
+      ]);
+      expect(videoEntries.map((entry) => entry.trackId), [
+        'video-background',
+        'video-foreground',
+        'video-foreground',
+      ]);
+      expect(videoEntries.map((entry) => entry.trackIndex), [0, 1, 1]);
+      expect(videoEntries.map((entry) => entry.clipIndex), [0, 0, 1]);
+      expect(
+        active.onTrack('video-foreground').map((entry) => entry.clip.id),
+        ['foreground-clip', 'second-foreground-clip'],
+      );
+
+      // Existing type-only callers continue to receive the same clip objects
+      // in the same order.
+      expect(
+        active.ofType(TrackType.video).map((clip) => clip.id),
+        videoEntries.map((entry) => entry.clip.id),
+      );
+      expect(active.all.map((clip) => clip.id), [
+        'background-clip',
+        'foreground-clip',
+        'second-foreground-clip',
+        'image-clip',
+      ]);
+    });
+
+    test('excludes invisible tracks and hidden clips from track-aware results', () {
+      TimelineClip makeClip(String id, {bool hidden = false}) => TimelineClip(
+        id: id,
+        start: Duration.zero,
+        duration: const Duration(seconds: 5),
+        isHidden: hidden,
+        operation: TrimOperation(
+          start: Duration.zero,
+          end: const Duration(seconds: 5),
+          maxDuration: const Duration(seconds: 5),
+        ),
+      );
+
+      final tracks = <TimelineTrack>[
+        TimelineTrack(
+          id: 'visible-track',
+          type: TrackType.video,
+          label: 'Visible',
+          icon: Icons.videocam,
+          clips: [
+            makeClip('visible-clip'),
+            makeClip('hidden-clip', hidden: true),
+          ],
+        ),
+        TimelineTrack(
+          id: 'invisible-track',
+          type: TrackType.video,
+          label: 'Invisible',
+          icon: Icons.videocam,
+          isVisible: false,
+          clips: [makeClip('invisible-track-clip')],
+        ),
+      ];
+
+      final active = TimelinePlaybackController.resolve(
+        tracks,
+        const Duration(seconds: 2),
+      );
+
+      expect(active.entries, hasLength(1));
+      expect(active.entries.single.trackId, 'visible-track');
+      expect(active.entries.single.clip.id, 'visible-clip');
+    });
+  });
+
   group('Project clock frame accuracy', () {
     for (final rate in [24, 25, 30, 60]) {
       test('seeks and steps exactly one frame at ${rate} FPS', () {
