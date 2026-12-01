@@ -914,7 +914,13 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       );
       controller.addListener(_syncVideoState);
       if (mounted) setState(() => _isVideoReady = true);
-      if (_playback.state.isPlaying && !clip.isReversed) {
+      final activeAfterLoad = TimelinePlaybackController.resolve(
+        _tracks,
+        _playback.state.currentTime,
+      ).ofType(TrackType.video).lastOrNull;
+      if (_playback.state.isPlaying &&
+          activeAfterLoad?.id == clip.id &&
+          !clip.isReversed) {
         await controller.play();
       }
       _queueCompositionSync();
@@ -6594,6 +6600,22 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       _compositionVisualClip = visual;
       if (visual?.file != null && videos.contains(visual)) {
         await _loadClip(visual!);
+        // Decoder initialization is asynchronous; the playhead may cross
+        // another clip boundary before this load completes.
+        final latestActive = TimelinePlaybackController.resolve(
+          _tracks,
+          _playback.state.currentTime,
+        );
+        final latestVideos = latestActive.ofType(TrackType.video);
+        final latestImages = latestActive.ofType(TrackType.images);
+        final latestVisual = latestVideos.isNotEmpty
+            ? latestVideos.last
+            : (latestImages.isNotEmpty ? latestImages.last : null);
+        if (latestVisual?.id != visual.id ||
+            _activeVisualClipId != visual.id) {
+          _compositionSyncPending = true;
+          return;
+        }
       } else {
         await _videoController?.pause();
         if (mounted) setState(() {});
@@ -6602,6 +6624,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
     if (visual != null &&
         videos.contains(visual) &&
+        _activeVisualClipId == visual.id &&
+        _compositionVisualClip?.id == visual.id &&
         _videoController?.value.isInitialized == true) {
       final controller = _videoController!;
       final target = _localSourceTime(visual, state.currentTime);
@@ -11237,15 +11261,26 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
   void _syncVideoState() {
     if (!mounted || _videoController == null) return;
+    final controller = _videoController!;
     final clip = TimelinePlaybackController.resolve(
       _tracks,
       _playback.state.currentTime,
     ).ofType(TrackType.video).lastOrNull;
-    if (clip != null && clip.file != null && !clip.isReversed) {
-      final sourceEnd = clip.sourceEnd ?? _videoController!.value.duration;
-      if (_videoController!.value.position >= sourceEnd) {
-        _videoController!.seekTo(clip.sourceStart);
-      }
+
+    // Ignore callbacks from the outgoing decoder while a new clip is active.
+    if (clip == null ||
+        clip.id != _activeVisualClipId ||
+        clip.id != _compositionVisualClip?.id ||
+        clip.file == null ||
+        clip.isReversed) {
+      return;
+    }
+
+    final sourceEnd = clip.sourceEnd ?? controller.value.duration;
+    if (controller.value.position >= sourceEnd &&
+        controller.value.isPlaying) {
+      // Do not rewind the outgoing clip at a timeline boundary.
+      unawaited(controller.pause());
     }
   }
 
