@@ -765,8 +765,13 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           clip.proxyFile = proxy;
           clip.isProxyReady = true;
         });
-        if (_compositionVideoControllers.containsKey(clip.id) ||
-            _compositionVisualClip?.id == clip.id) {
+        if (_compositionVideoControllers.containsKey(clip.id)) {
+          unawaited(
+            _removeCompositionVideoController(clip.id).then((_) {
+              if (mounted) _queueCompositionSync();
+            }),
+          );
+        } else if (_compositionVisualClip?.id == clip.id) {
           _queueCompositionSync();
         }
       }
@@ -6626,7 +6631,9 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
-      await controller.seekTo(_localSourceTime(clip, _playback.state.currentTime));
+      await controller.seekTo(
+        _localSourceTime(clip, _playback.state.currentTime),
+      );
       if (!_ownsCompositionVideo(clip.id, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
@@ -6645,9 +6652,22 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     } on TimeoutException {
       debugPrint('Composition video initialization timed out: ${clip.id}');
       await _discardCompositionVideoLoad(clip.id, controller, generation);
+      if (clip.file != null && clip.file!.existsSync()) {
+        final sizeBytes = clip.file!.lengthSync();
+        if (sizeBytes > 2 * 1024 * 1024 * 1024) {
+          _applyFallbackLongFormDuration(clip);
+        }
+      }
+      if (mounted) {
+        _showSnack(
+          'Large video detected; preview is using lightweight fallback.',
+        );
+      }
       return null;
     } catch (error) {
-      debugPrint('Composition video initialization failed (${clip.id}): $error');
+      debugPrint(
+        'Composition video initialization failed (${clip.id}): $error',
+      );
       await _discardCompositionVideoLoad(clip.id, controller, generation);
       return null;
     }
@@ -6698,7 +6718,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         if (!_ownsCompositionVideo(clip.id, controller, generation)) continue;
       }
 
-      final shouldPlay = commandGeneration == _playbackCommandGeneration &&
+      final shouldPlay =
+          commandGeneration == _playbackCommandGeneration &&
           _playback.state.isPlaying &&
           _isVideoClipActiveById(clip.id) &&
           !clip.isReversed;
@@ -6719,7 +6740,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         ? null
         : _compositionVideoControllers[topmost.id];
     final latestImages = latestActive.ofType(TrackType.images);
-    final nextVisual = topmost ?? (latestImages.isNotEmpty ? latestImages.last : null);
+    final nextVisual = topmost ??
+        (latestImages.isNotEmpty ? latestImages.last : null);
     final changed = _activeVisualClipId != nextVisual?.id ||
         !identical(_videoController, topmostController);
     _activeVisualClipId = nextVisual?.id;
