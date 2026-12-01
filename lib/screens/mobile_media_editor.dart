@@ -609,6 +609,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   final Map<String, VideoPlayerController> _compositionVideoControllers =
       <String, VideoPlayerController>{};
   final Map<String, int> _compositionVideoLoadGenerations = <String, int>{};
+  final Map<String, double> _compositionVideoVolumes = <String, double>{};
+  final Map<String, double> _compositionVideoSpeeds = <String, double>{};
   final Map<String, VoidCallback> _compositionVideoListeners =
       <String, VoidCallback>{};
   int _compositionVideoGeneration = 0;
@@ -916,6 +918,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _compositionVideoControllers.clear();
     _compositionVideoListeners.clear();
     _compositionVideoLoadGenerations.clear();
+    _compositionVideoVolumes.clear();
+    _compositionVideoSpeeds.clear();
     _reversePlaybackTimer?.cancel();
     _playback.removeListener(_onPlaybackStateChanged);
     if (_ownsProject) _project.dispose();
@@ -6564,6 +6568,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     }
     _compositionVideoControllers.remove(clipId);
     _compositionVideoLoadGenerations.remove(clipId);
+    _compositionVideoVolumes.remove(clipId);
+    _compositionVideoSpeeds.remove(clipId);
     final listener = _compositionVideoListeners.remove(clipId);
     if (listener != null) controller.removeListener(listener);
     if (identical(_videoController, controller)) _videoController = null;
@@ -6576,6 +6582,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   Future<void> _removeCompositionVideoController(String clipId) async {
     final controller = _compositionVideoControllers.remove(clipId);
     _compositionVideoLoadGenerations.remove(clipId);
+    _compositionVideoVolumes.remove(clipId);
+    _compositionVideoSpeeds.remove(clipId);
     final listener = _compositionVideoListeners.remove(clipId);
     if (controller == null) return;
     if (listener != null) controller.removeListener(listener);
@@ -6622,11 +6630,13 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         return null;
       }
       await controller.setVolume(clip.volume);
+      _compositionVideoVolumes[clip.id] = clip.volume;
       if (!_ownsCompositionVideo(clip.id, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       await controller.setPlaybackSpeed(clip.speed);
+      _compositionVideoSpeeds[clip.id] = clip.speed;
       if (!_ownsCompositionVideo(clip.id, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
@@ -6709,6 +6719,15 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           !controller.value.isInitialized ||
           !_isVideoClipActiveById(clip.id)) {
         continue;
+      }
+
+      if (_compositionVideoVolumes[clip.id] != clip.volume) {
+        await controller.setVolume(clip.volume);
+        _compositionVideoVolumes[clip.id] = clip.volume;
+      }
+      if (_compositionVideoSpeeds[clip.id] != clip.speed) {
+        await controller.setPlaybackSpeed(clip.speed);
+        _compositionVideoSpeeds[clip.id] = clip.speed;
       }
 
       final target = _localSourceTime(clip, _playback.state.currentTime);
