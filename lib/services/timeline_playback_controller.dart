@@ -38,7 +38,7 @@ class TimelinePlaybackState {
 }
 
 /// An active clip together with its exact position in the project track
-/// stack. Track and clip indices are captured during resolution so consumers
+/// list. Track and clip indices are captured during resolution so consumers
 /// can apply the same deterministic ordering without trying to reconstruct it
 /// from clip IDs or track types.
 @immutable
@@ -79,9 +79,8 @@ class ActiveTimelineItems {
       entries.where((entry) => entry.trackId == trackId);
 
   /// Existing clip-only view retained for callers that do not need track data.
-  Iterable<TimelineClip> get all => entries.isEmpty
-      ? byType.values.expand((clips) => clips)
-      : entries.map((entry) => entry.clip);
+  /// Its original type-grouped ordering is intentionally unchanged.
+  Iterable<TimelineClip> get all => byType.values.expand((clips) => clips);
 }
 
 class TimelinePlaybackController extends ChangeNotifier {
