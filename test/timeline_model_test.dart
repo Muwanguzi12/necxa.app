@@ -94,6 +94,19 @@ void main() {
       });
     }
 
+    test('updates frame addressing when the project FPS changes', () {
+      final clock = TimelinePlaybackController();
+      addTearDown(clock.dispose);
+
+      expect(clock.frameRate, 30);
+      clock.setFrameRate(24);
+
+      expect(clock.frameRate, 24);
+      expect(clock.frameDuration, const Duration(microseconds: 41667));
+      expect(clock.frameTime(24), const Duration(seconds: 1));
+      expect(clock.frameAt(const Duration(seconds: 1)), 24);
+    });
+
     test('updates active clip identity after a clip is removed', () {
       final first = TimelineClip(
         id: 'first',
