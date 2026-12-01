@@ -6687,18 +6687,24 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       await _removeCompositionVideoController(id);
     }
 
+    // Start every missing decoder before awaiting any one of them. A slow
+    // source must not prevent the other active tracks from preparing preview.
+    final pendingLoads = <Future<VideoPlayerController?>>[];
+    for (final entry in entries) {
+      if (!_compositionVideoControllers.containsKey(entry.clip.id)) {
+        pendingLoads.add(
+          _ensureCompositionVideoController(entry.clip, state.isPlaying),
+        );
+      }
+    }
+    if (pendingLoads.isNotEmpty) await Future.wait(pendingLoads);
+
     final timelineJump =
         (state.currentTime - _lastCompositionTime).abs() >
         const Duration(milliseconds: 350);
     for (final entry in entries) {
       final clip = entry.clip;
-      var controller = _compositionVideoControllers[clip.id];
-      if (controller == null) {
-        controller = await _ensureCompositionVideoController(
-          clip,
-          state.isPlaying,
-        );
-      }
+      final controller = _compositionVideoControllers[clip.id];
       if (controller == null ||
           !controller.value.isInitialized ||
           !_isVideoClipActiveById(clip.id)) {
