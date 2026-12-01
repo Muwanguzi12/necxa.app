@@ -887,6 +887,23 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         _isClipCurrentAtPlayhead(clip);
   }
 
+  Future<void> _discardVideoControllerIfOwned(
+    VideoPlayerController controller,
+  ) async {
+    if (!identical(controller, _videoController)) return;
+
+    controller.removeListener(_syncVideoState);
+    _videoController = null;
+    if (mounted) setState(() => _isVideoReady = false);
+    try {
+      await controller.pause();
+    } catch (error) {
+      debugPrint('Unable to pause obsolete video decoder: $error');
+    } finally {
+      await controller.dispose();
+    }
+  }
+
   Future<void> _loadClip(TimelineClip clip) async {
     if (clip.file == null || !clip.file!.existsSync()) return;
 
@@ -923,22 +940,28 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     try {
       await controller.initialize().timeout(const Duration(seconds: 20));
       if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
-        if (identical(controller, _videoController)) {
-          _videoController = null;
-        }
-        await controller.dispose();
+        await _discardVideoControllerIfOwned(controller);
         return;
       }
 
       _applyDiscoveredVideoDuration(clip, controller.value.duration);
       await controller.setLooping(false);
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
+        await _discardVideoControllerIfOwned(controller);
+        return;
+      }
 
       await controller.setVolume(clip.volume);
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
+        await _discardVideoControllerIfOwned(controller);
+        return;
+      }
 
       await controller.setPlaybackSpeed(clip.speed);
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
+        await _discardVideoControllerIfOwned(controller);
+        return;
+      }
 
       final seekCompleted = await _seekVideoToTimeline(
         controller,
@@ -948,6 +971,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       );
       if (!seekCompleted ||
           !_ownsVideoLoad(controller, clip, loadGeneration)) {
+        await _discardVideoControllerIfOwned(controller);
         return;
       }
       controller.addListener(_syncVideoState);
@@ -960,7 +984,10 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           activeAfterLoad?.id == clip.id &&
           !clip.isReversed) {
         await controller.play();
-        if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+        if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
+          await _discardVideoControllerIfOwned(controller);
+          return;
+        }
       }
       _queueCompositionSync();
     } on TimeoutException catch (_) {
@@ -974,6 +1001,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       } else {
         return;
       }
+      await _discardVideoControllerIfOwned(controller);
       debugPrint(
         'Mobile editor video initialization timed out for a large video asset.',
       );
@@ -993,9 +1021,9 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       if (loadGeneration == _videoLoadGeneration &&
           mounted &&
           identical(controller, _videoController)) {
-        setState(() => _isVideoReady = false);
         _showSnack('Unable to prepare this video for playback');
       }
+      await _discardVideoControllerIfOwned(controller);
       debugPrint('Mobile editor video initialization failed: $error');
     }
   }
