@@ -6619,14 +6619,14 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
   Future<void> _synchronizeCompositionOnce() async {
     final commandGeneration = _playbackCommandGeneration;
-    final state = _playback.state;
-    final active = TimelinePlaybackController.resolve(
+    var state = _playback.state;
+    var active = TimelinePlaybackController.resolve(
       _tracks,
       state.currentTime,
     );
-    final videos = active.ofType(TrackType.video);
-    final images = active.ofType(TrackType.images);
-    final visual = videos.isNotEmpty
+    var videos = active.ofType(TrackType.video);
+    var images = active.ofType(TrackType.images);
+    var visual = videos.isNotEmpty
         ? videos.last
         : (images.isNotEmpty ? images.last : null);
 
@@ -6649,6 +6649,25 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
             : (latestImages.isNotEmpty ? latestImages.last : null);
         if (latestVisual?.id != visual.id ||
             _activeVisualClipId != visual.id) {
+          _compositionSyncPending = true;
+          return;
+        }
+
+        // Loading the decoder can take seconds. The clip may remain the same
+        // while the playhead moves, so refresh the clock snapshot even when
+        // clip identity has not changed. All subsequent video and audio work
+        // must use the latest project time, not the pre-load timestamp.
+        state = _playback.state;
+        active = TimelinePlaybackController.resolve(
+          _tracks,
+          state.currentTime,
+        );
+        videos = active.ofType(TrackType.video);
+        images = active.ofType(TrackType.images);
+        visual = videos.isNotEmpty
+            ? videos.last
+            : (images.isNotEmpty ? images.last : null);
+        if (visual?.id != _activeVisualClipId) {
           _compositionSyncPending = true;
           return;
         }
