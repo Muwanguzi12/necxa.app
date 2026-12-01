@@ -37,13 +37,21 @@ class CommerceDashboardData {
   factory CommerceDashboardData.fromJson(Map<String, dynamic> json) {
     final rawListings = _maps(json['listings']);
     final productListings = rawListings.where(isProductListing).toList();
+    final calculatedActiveListings = productListings
+        .where((listing) => listing['status'] == 'active')
+        .length;
+    final calculatedLowStockListings = productListings.where((listing) {
+      final stock = (listing['stock_count'] as num?)?.round() ?? 0;
+      return stock <= 5;
+    }).length;
 
     return CommerceDashboardData(
-      activeListings: productListings.where((l) => l['status'] == 'active').length,
-      lowStockListings: productListings.where((l) {
-        final stock = (l['stock_count'] as num?)?.round() ?? 0;
-        return stock <= 5;
-      }).length,
+      activeListings: json['activeListings'] == null
+          ? calculatedActiveListings
+          : _integer(json['activeListings']),
+      lowStockListings: json['lowStockListings'] == null
+          ? calculatedLowStockListings
+          : _integer(json['lowStockListings']),
       totalOrders: _integer(json['totalOrders']),
       openOrders: _integer(json['openOrders']),
       grossSalesUgx: _integer(json['grossSalesUgx']),
