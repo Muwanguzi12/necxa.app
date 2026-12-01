@@ -7,7 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:universal_io/io.dart';
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' as ui show ImageFilter;
 import 'package:flutter/services.dart';
 import '../theme.dart';
 import 'pro_media_editor_screen.dart';
@@ -2085,7 +2085,7 @@ class _UploadScreenState extends State<UploadScreen>
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(22),
                   child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                    filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
                     child: Container(
                       decoration: BoxDecoration(
                         color: const Color(0xFF32105F).withAlpha(150),
