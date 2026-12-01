@@ -1413,6 +1413,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       _tracks,
       _playback.state.currentTime,
     );
+    // Resolver order is project track order (bottom to top), so painting
+    // these layers in sequence preserves the timeline's visual stacking.
     final videoEntries = active.entriesOfType(TrackType.video).toList();
     if (videoEntries.isNotEmpty) {
       final layers = <Widget>[];
