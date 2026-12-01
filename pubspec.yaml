@@ -97,6 +97,7 @@ flutter:
         - asset: assets/fonts/NotoColorEmoji.ttf
 
 dependency_overrides:
+  audioplayers_android: 5.3.0
   ffmpeg_kit_flutter_min_gpl:
     path: plugins/ffmpeg_kit_flutter_min_gpl
 
