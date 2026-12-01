@@ -612,7 +612,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   final Map<String, VoidCallback> _compositionVideoListeners =
       <String, VoidCallback>{};
   int _compositionVideoGeneration = 0;
-  bool _isVideoReady = false;
   Timer? _reversePlaybackTimer;
 
   // ── UI State ─────────────────────────────────────────────────
@@ -640,10 +639,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   bool _isSynchronizingComposition = false;
   bool _compositionSyncPending = false;
   int _playbackCommandGeneration = 0;
-  int _videoLoadGeneration = 0;
-  int _videoSeekGeneration = 0;
   DateTime _lastAudioSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _lastVideoSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastCompositionTime = Duration.zero;
   String? _activeAudioPreviewUrl;
   File? _voiceOverFile;
@@ -883,167 +879,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _playback.updateProject(_tracks);
   }
 
-  bool _ownsVideoLoad(
-    VideoPlayerController controller,
-    TimelineClip clip,
-    int loadGeneration,
-  ) {
-    return mounted &&
-        loadGeneration == _videoLoadGeneration &&
-        identical(controller, _videoController) &&
-        _isClipCurrentAtPlayhead(clip);
-  }
-
-  Future<void> _discardVideoControllerIfOwned(
-    VideoPlayerController controller,
-  ) async {
-    if (!identical(controller, _videoController)) return;
-
-    controller.removeListener(_syncVideoState);
-    _videoController = null;
-    if (mounted) setState(() => _isVideoReady = false);
-    try {
-      await controller.pause();
-    } catch (error) {
-      debugPrint('Unable to pause obsolete video decoder: $error');
-    } finally {
-      await controller.dispose();
-    }
-  }
-
-  Future<void> _loadClip(TimelineClip clip) async {
-    if (clip.file == null || !clip.file!.existsSync()) return;
-
-    final loadGeneration = ++_videoLoadGeneration;
-    if (mounted) setState(() => _isVideoReady = false);
-
-    if (_videoController != null) {
-      final oldCtrl = _videoController!;
-      oldCtrl.removeListener(_syncVideoState);
-      if (identical(oldCtrl, _videoController)) {
-        _videoController = null;
-      }
-      try {
-        await oldCtrl.pause();
-      } finally {
-        await oldCtrl.dispose();
-      }
-    }
-
-    // A newer clip request may have arrived while the previous decoder was
-    // being disposed. Never let this obsolete request install a controller.
-    if (!mounted || loadGeneration != _videoLoadGeneration) return;
-
-    final mediaFile = (clip.isProxyReady &&
-            clip.proxyFile != null &&
-            clip.proxyFile!.existsSync())
-        ? clip.proxyFile!
-        : clip.file!;
-    final controller = VideoPlayerController.file(mediaFile);
-    if (!clip.isProxyReady) {
-      _generateProxyForClip(clip);
-    }
-    _videoController = controller;
-    try {
-      await controller.initialize().timeout(const Duration(seconds: 20));
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
-        await _discardVideoControllerIfOwned(controller);
-        return;
-      }
-
-      _applyDiscoveredVideoDuration(clip, controller.value.duration);
-      await controller.setLooping(false);
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
-        await _discardVideoControllerIfOwned(controller);
-        return;
-      }
-
-      await controller.setVolume(clip.volume);
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
-        await _discardVideoControllerIfOwned(controller);
-        return;
-      }
-
-      await controller.setPlaybackSpeed(clip.speed);
-      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
-        await _discardVideoControllerIfOwned(controller);
-        return;
-      }
-
-      final seekCompleted = await _seekVideoToTimeline(
-        controller,
-        clip,
-        _playback.state.currentTime,
-        force: true,
-      );
-      if (!seekCompleted ||
-          !_ownsVideoLoad(controller, clip, loadGeneration)) {
-        await _discardVideoControllerIfOwned(controller);
-        return;
-      }
-      controller.addListener(_syncVideoState);
-      if (mounted) setState(() => _isVideoReady = true);
-      final activeAfterLoad = TimelinePlaybackController.resolve(
-        _tracks,
-        _playback.state.currentTime,
-      ).ofType(TrackType.video).lastOrNull;
-      if (_playback.state.isPlaying &&
-          activeAfterLoad?.id == clip.id &&
-          !clip.isReversed) {
-        await controller.play();
-        if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
-          await _discardVideoControllerIfOwned(controller);
-          return;
-        }
-      }
-      _queueCompositionSync();
-    } on TimeoutException catch (_) {
-      if (loadGeneration == _videoLoadGeneration &&
-          mounted &&
-          identical(controller, _videoController)) {
-        setState(() => _isVideoReady = false);
-        _showSnack(
-          'Large video detected; preview is using lightweight fallback.',
-        );
-      } else {
-        return;
-      }
-      await _discardVideoControllerIfOwned(controller);
-      debugPrint(
-        'Mobile editor video initialization timed out for a large video asset.',
-      );
-      if (clip.file != null && clip.file!.existsSync()) {
-        final sizeBytes = clip.file!.lengthSync();
-        if (sizeBytes > 2 * 1024 * 1024 * 1024) {
-          _applyFallbackLongFormDuration(clip);
-        }
-      }
-      if (mounted && loadGeneration == _videoLoadGeneration) {
-        setState(() {
-          _isVideoReady = false;
-          _playback.updateProject(_tracks);
-        });
-      }
-    } catch (error) {
-      if (loadGeneration == _videoLoadGeneration &&
-          mounted &&
-          identical(controller, _videoController)) {
-        _showSnack('Unable to prepare this video for playback');
-      }
-      await _discardVideoControllerIfOwned(controller);
-      debugPrint('Mobile editor video initialization failed: $error');
-    }
-  }
-
-  bool _isClipCurrentAtPlayhead(TimelineClip clip) {
-    final active = TimelinePlaybackController.resolve(
-      _tracks,
-      _playback.state.currentTime,
-    );
-    final currentVideos = active.ofType(TrackType.video);
-    return currentVideos.isNotEmpty && currentVideos.last.id == clip.id;
-  }
-
   void _applyDiscoveredVideoDuration(
     TimelineClip clip,
     Duration discoveredDuration,
@@ -1076,7 +911,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _compositionVideoControllers.clear();
     _compositionVideoListeners.clear();
     _compositionVideoLoadGenerations.clear();
-    _videoController?.removeListener(_syncVideoState);
     _reversePlaybackTimer?.cancel();
     _playback.removeListener(_onPlaybackStateChanged);
     if (_ownsProject) _project.dispose();
@@ -6692,15 +6526,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     }
   }
 
-  bool _isVideoClipActive(TimelineClip clip) {
-    return TimelinePlaybackController.resolve(
-      _tracks,
-      _playback.state.currentTime,
-    ).entriesOfType(TrackType.video).any(
-      (entry) => entry.clip.id == clip.id,
-    );
-  }
-
   bool _ownsCompositionVideo(
     String clipId,
     VideoPlayerController controller,
@@ -6760,7 +6585,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
   Future<VideoPlayerController?> _ensureCompositionVideoController(
     TimelineClip clip,
-    Duration timelineTime,
     bool shouldPlay,
   ) async {
     final existing = _compositionVideoControllers[clip.id];
@@ -6846,14 +6670,12 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     final timelineJump =
         (state.currentTime - _lastCompositionTime).abs() >
         const Duration(milliseconds: 350);
-    final now = DateTime.now();
     for (final entry in entries) {
       final clip = entry.clip;
       var controller = _compositionVideoControllers[clip.id];
       if (controller == null) {
         controller = await _ensureCompositionVideoController(
           clip,
-          state.currentTime,
           state.isPlaying,
         );
       }
@@ -6903,9 +6725,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _activeVisualClipId = nextVisual?.id;
     _compositionVisualClip = nextVisual;
     _videoController = topmostController;
-    _isVideoReady = topmostController?.value.isInitialized == true;
     if (changed && mounted) setState(() {});
-    if (state.isPlaying) _lastVideoSyncAt = now;
   }
 
   void _syncCompositionVideoState(String clipId) {
@@ -7081,39 +6901,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     if (resolved < clip.sourceStart) return clip.sourceStart;
     if (resolved > sourceEnd) return sourceEnd;
     return resolved;
-  }
-
-  Future<bool> _seekVideoToTimeline(
-    VideoPlayerController controller,
-    TimelineClip clip,
-    Duration timelineTime, {
-    bool force = false,
-  }) async {
-    // A seek belongs to the exact decoder captured by its caller. Never
-    // resolve _videoController again here: it may now represent another clip.
-    if (!mounted ||
-        !identical(controller, _videoController) ||
-        !controller.value.isInitialized) {
-      return false;
-    }
-
-    final seekGeneration = ++_videoSeekGeneration;
-    final target = _localSourceTime(clip, timelineTime);
-    final drift = (controller.value.position - target).abs();
-    final shouldSeek = force ||
-        (!controller.value.isPlaying &&
-            drift > const Duration(milliseconds: 40)) ||
-        clip.isReversed;
-    if (!shouldSeek) return true;
-
-    await controller.seekTo(target);
-
-    // The decoder may have been replaced while the platform seek was pending.
-    // The old operation must not report success or trigger follow-up work for
-    // the newly active preview.
-    return mounted &&
-        seekGeneration == _videoSeekGeneration &&
-        identical(controller, _videoController);
   }
 
   void _ensureTimelinePosition() {
@@ -11555,19 +11342,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  void _syncVideoState() {
-    // Legacy single-controller listener retained for non-composition callers.
-    if (!mounted || _videoController == null) return;
-    final controller = _videoController!;
-    final clip = _compositionVisualClip;
-    if (clip == null || clip.isReversed) return;
-    final sourceEnd = clip.sourceEnd ?? controller.value.duration;
-    if (controller.value.position >= sourceEnd &&
-        controller.value.isPlaying) {
-      unawaited(controller.pause());
-    }
   }
 
   String _formatDuration(Duration duration) {
