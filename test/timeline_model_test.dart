@@ -94,6 +94,48 @@ void main() {
       });
     }
 
+    test('refreshes project time when playhead moves within the same clip', () {
+      final clip = TimelineClip(
+        id: 'same-visual-clip',
+        start: Duration.zero,
+        duration: const Duration(seconds: 5),
+        operation: TrimOperation(
+          start: Duration.zero,
+          end: const Duration(seconds: 5),
+          maxDuration: const Duration(seconds: 5),
+        ),
+      );
+      final tracks = <TimelineTrack>[
+        TimelineTrack(
+          id: 'video-main',
+          type: TrackType.video,
+          label: 'Video',
+          icon: Icons.videocam,
+          clips: [clip],
+        ),
+      ];
+      final clock = TimelinePlaybackController();
+      addTearDown(clock.dispose);
+
+      clock.seek(const Duration(milliseconds: 400), tracks);
+      final firstActiveIds = clock.state.activeClipIds;
+      expect(firstActiveIds, {'same-visual-clip'});
+
+      // Simulates the playhead advancing while an asynchronous decoder load
+      // is still preparing the same clip: identity is unchanged, time is not.
+      clock.seek(const Duration(milliseconds: 2400), tracks);
+
+      expect(clock.state.activeClipIds, firstActiveIds);
+      expect(clock.state.currentTime, const Duration(milliseconds: 2400));
+      expect(
+        TimelinePlaybackController.resolve(tracks, clock.state.currentTime)
+            .ofType(TrackType.video)
+            .single
+            .id,
+        'same-visual-clip',
+      );
+    });
+
     test('updates frame addressing when the project FPS changes', () {
       final clock = TimelinePlaybackController();
       addTearDown(clock.dispose);
