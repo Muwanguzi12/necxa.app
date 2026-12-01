@@ -876,6 +876,17 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _playback.updateProject(_tracks);
   }
 
+  bool _ownsVideoLoad(
+    VideoPlayerController controller,
+    TimelineClip clip,
+    int loadGeneration,
+  ) {
+    return mounted &&
+        loadGeneration == _videoLoadGeneration &&
+        identical(controller, _videoController) &&
+        _isClipCurrentAtPlayhead(clip);
+  }
+
   Future<void> _loadClip(TimelineClip clip) async {
     if (clip.file == null || !clip.file!.existsSync()) return;
 
@@ -911,10 +922,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _videoController = controller;
     try {
       await controller.initialize().timeout(const Duration(seconds: 20));
-      if (!mounted ||
-          loadGeneration != _videoLoadGeneration ||
-          !identical(controller, _videoController) ||
-          !_isClipCurrentAtPlayhead(clip)) {
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) {
         if (identical(controller, _videoController)) {
           _videoController = null;
         }
@@ -924,15 +932,24 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
       _applyDiscoveredVideoDuration(clip, controller.value.duration);
       await controller.setLooping(false);
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+
       await controller.setVolume(clip.volume);
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+
       await controller.setPlaybackSpeed(clip.speed);
-      await _seekVideoToTimeline(
+      if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
+
+      final seekCompleted = await _seekVideoToTimeline(
         controller,
         clip,
         _playback.state.currentTime,
         force: true,
       );
-      if (!mounted || !identical(controller, _videoController)) return;
+      if (!seekCompleted ||
+          !_ownsVideoLoad(controller, clip, loadGeneration)) {
+        return;
+      }
       controller.addListener(_syncVideoState);
       if (mounted) setState(() => _isVideoReady = true);
       final activeAfterLoad = TimelinePlaybackController.resolve(
@@ -943,6 +960,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           activeAfterLoad?.id == clip.id &&
           !clip.isReversed) {
         await controller.play();
+        if (!_ownsVideoLoad(controller, clip, loadGeneration)) return;
       }
       _queueCompositionSync();
     } on TimeoutException catch (_) {
