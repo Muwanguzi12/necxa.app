@@ -37,13 +37,51 @@ class TimelinePlaybackState {
   );
 }
 
+/// An active clip together with its exact position in the project track
+/// stack. Track and clip indices are captured during resolution so consumers
+/// can apply the same deterministic ordering without trying to reconstruct it
+/// from clip IDs or track types.
+@immutable
+class ActiveTimelineClip {
+  final String trackId;
+  final TrackType trackType;
+  final int trackIndex;
+  final int clipIndex;
+  final TimelineClip clip;
+
+  const ActiveTimelineClip({
+    required this.trackId,
+    required this.trackType,
+    required this.trackIndex,
+    required this.clipIndex,
+    required this.clip,
+  });
+}
+
 class ActiveTimelineItems {
+  /// Backwards-compatible grouping for existing type-based playback callers.
   final Map<TrackType, List<TimelineClip>> byType;
 
-  const ActiveTimelineItems(this.byType);
+  /// Track-aware active clips in project track order, then clip order.
+  final List<ActiveTimelineClip> entries;
+
+  const ActiveTimelineItems(
+    this.byType, {
+    this.entries = const <ActiveTimelineClip>[],
+  });
 
   List<TimelineClip> ofType(TrackType type) => byType[type] ?? const [];
-  Iterable<TimelineClip> get all => byType.values.expand((clips) => clips);
+
+  Iterable<ActiveTimelineClip> entriesOfType(TrackType type) =>
+      entries.where((entry) => entry.trackType == type);
+
+  Iterable<ActiveTimelineClip> onTrack(String trackId) =>
+      entries.where((entry) => entry.trackId == trackId);
+
+  /// Existing clip-only view retained for callers that do not need track data.
+  Iterable<TimelineClip> get all => entries.isEmpty
+      ? byType.values.expand((clips) => clips)
+      : entries.map((entry) => entry.clip);
 }
 
 class TimelinePlaybackController extends ChangeNotifier {
@@ -96,16 +134,28 @@ class TimelinePlaybackController extends ChangeNotifier {
     Duration time,
   ) {
     final grouped = <TrackType, List<TimelineClip>>{};
-    for (final track in tracks) {
+    final activeEntries = <ActiveTimelineClip>[];
+    for (var trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      final track = tracks[trackIndex];
       if (!track.isVisible) continue;
-      for (final clip in track.clips) {
+      for (var clipIndex = 0; clipIndex < track.clips.length; clipIndex++) {
+        final clip = track.clips[clipIndex];
         if (clip.isHidden) continue;
         if (time >= clip.start && time < clip.start + clip.duration) {
           grouped.putIfAbsent(track.type, () => <TimelineClip>[]).add(clip);
+          activeEntries.add(
+            ActiveTimelineClip(
+              trackId: track.id,
+              trackType: track.type,
+              trackIndex: trackIndex,
+              clipIndex: clipIndex,
+              clip: clip,
+            ),
+          );
         }
       }
     }
-    return ActiveTimelineItems(grouped);
+    return ActiveTimelineItems(grouped, entries: List.unmodifiable(activeEntries));
   }
 
   void updateProject(List<TimelineTrack> tracks) {
