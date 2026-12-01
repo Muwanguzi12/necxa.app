@@ -39,7 +39,7 @@ dependencies:
   image: ^4.0.0
   photo_view: ^0.14.0
   video_thumbnail: ^0.5.0
-  audio_waveforms: ^1.1.2
+  audio_waveforms_gdx_plus: ^2.1.0
   video_compress: ^3.1.4
   flutter_local_notifications: ^17.1.1
   flutter_cache_manager: ^3.4.1
