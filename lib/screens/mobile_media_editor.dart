@@ -880,9 +880,19 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     if (_videoController != null) {
       final oldCtrl = _videoController!;
       oldCtrl.removeListener(_syncVideoState);
-      await oldCtrl.pause();
-      await oldCtrl.dispose();
+      if (identical(oldCtrl, _videoController)) {
+        _videoController = null;
+      }
+      try {
+        await oldCtrl.pause();
+      } finally {
+        await oldCtrl.dispose();
+      }
     }
+
+    // A newer clip request may have arrived while the previous decoder was
+    // being disposed. Never let this obsolete request install a controller.
+    if (!mounted || loadGeneration != _videoLoadGeneration) return;
 
     final mediaFile = (clip.isProxyReady &&
             clip.proxyFile != null &&
@@ -898,7 +908,11 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       await controller.initialize().timeout(const Duration(seconds: 20));
       if (!mounted ||
           loadGeneration != _videoLoadGeneration ||
-          !identical(controller, _videoController)) {
+          !identical(controller, _videoController) ||
+          !_isClipCurrentAtPlayhead(clip)) {
+        if (identical(controller, _videoController)) {
+          _videoController = null;
+        }
         await controller.dispose();
         return;
       }
@@ -925,11 +939,15 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       }
       _queueCompositionSync();
     } on TimeoutException catch (_) {
-      if (loadGeneration == _videoLoadGeneration && mounted) {
+      if (loadGeneration == _videoLoadGeneration &&
+          mounted &&
+          identical(controller, _videoController)) {
         setState(() => _isVideoReady = false);
         _showSnack(
           'Large video detected; preview is using lightweight fallback.',
         );
+      } else {
+        return;
       }
       debugPrint(
         'Mobile editor video initialization timed out for a large video asset.',
@@ -940,19 +958,30 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           _applyFallbackLongFormDuration(clip);
         }
       }
-      if (mounted) {
+      if (mounted && loadGeneration == _videoLoadGeneration) {
         setState(() {
           _isVideoReady = false;
           _playback.updateProject(_tracks);
         });
       }
     } catch (error) {
-      if (loadGeneration == _videoLoadGeneration && mounted) {
+      if (loadGeneration == _videoLoadGeneration &&
+          mounted &&
+          identical(controller, _videoController)) {
         setState(() => _isVideoReady = false);
         _showSnack('Unable to prepare this video for playback');
       }
       debugPrint('Mobile editor video initialization failed: $error');
     }
+  }
+
+  bool _isClipCurrentAtPlayhead(TimelineClip clip) {
+    final active = TimelinePlaybackController.resolve(
+      _tracks,
+      _playback.state.currentTime,
+    );
+    final currentVideos = active.ofType(TrackType.video);
+    return currentVideos.isNotEmpty && currentVideos.last.id == clip.id;
   }
 
   void _applyDiscoveredVideoDuration(
