@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:audio_waveforms/audio_waveforms.dart';
+import 'package:audio_waveforms_gdx_plus/audio_waveforms_gdx_plus.dart';
 import '../theme.dart';
 import '../app_state.dart';
 
