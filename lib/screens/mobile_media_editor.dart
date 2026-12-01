@@ -932,6 +932,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         _playback.state.currentTime,
         force: true,
       );
+      if (!mounted || !identical(controller, _videoController)) return;
       controller.addListener(_syncVideoState);
       if (mounted) setState(() => _isVideoReady = true);
       final activeAfterLoad = TimelinePlaybackController.resolve(
@@ -6700,12 +6701,18 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
               now.difference(_lastVideoSyncAt) >
                   const Duration(milliseconds: 750));
       if (needsVideoCorrection) {
-        await _seekVideoToTimeline(
+        final seekStillOwnsPreview = await _seekVideoToTimeline(
           controller,
           visual,
           state.currentTime,
           force: true,
         );
+        if (!seekStillOwnsPreview ||
+            !mounted ||
+            !identical(controller, _videoController)) {
+          _compositionSyncPending = true;
+          return;
+        }
         _lastVideoSyncAt = now;
       }
       final latestState = _playback.state;
