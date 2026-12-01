@@ -1062,6 +1062,12 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
   @override
   void dispose() {
+    final legacyVideoController = _videoController;
+    final legacyControllerIsCompositionOwned =
+        legacyVideoController != null &&
+        _compositionVideoControllers.values.any(
+          (controller) => identical(controller, legacyVideoController),
+        );
     for (final entry in _compositionVideoControllers.entries) {
       final listener = _compositionVideoListeners[entry.key];
       if (listener != null) entry.value.removeListener(listener);
@@ -1077,8 +1083,8 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     for (final player in _timelineAudioPlayers.values) {
       player.dispose();
     }
-    if (_compositionVideoControllers.isEmpty) {
-      _videoController?.dispose();
+    if (legacyVideoController != null && !legacyControllerIsCompositionOwned) {
+      legacyVideoController.dispose();
     }
     _bottomNavController.dispose();
     _musicService.dispose();
@@ -1571,7 +1577,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         final clip = entry.clip;
         final controller = _compositionVideoControllers[clip.id];
         if (controller == null || !controller.value.isInitialized) {
-          layers.add(const ColoredBox(color: Colors.black));
           continue;
         }
         final cropRatio = _cropRatioFor(clip.cropAspectRatio);
@@ -1600,6 +1605,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       return Stack(
         fit: StackFit.expand,
         children: [
+          const ColoredBox(color: Colors.black),
           ...layers,
           ..._buildEffectOverlayWidgets(),
           ..._buildTimelineOverlayWidgets(),
@@ -6715,6 +6721,28 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     );
   }
 
+  Future<void> _discardCompositionVideoLoad(
+    String clipId,
+    VideoPlayerController controller,
+    int generation,
+  ) async {
+    // A controller removed by a newer playhead update has already been
+    // disposed by that removal. Never dispose or remove a replacement here.
+    if (!identical(_compositionVideoControllers[clipId], controller) ||
+        _compositionVideoLoadGenerations[clipId] != generation) {
+      return;
+    }
+    _compositionVideoControllers.remove(clipId);
+    _compositionVideoLoadGenerations.remove(clipId);
+    final listener = _compositionVideoListeners.remove(clipId);
+    if (listener != null) controller.removeListener(listener);
+    if (identical(_videoController, controller)) _videoController = null;
+    try {
+      await controller.pause();
+    } catch (_) {}
+    await controller.dispose();
+  }
+
   Future<void> _removeCompositionVideoController(String clipId) async {
     final controller = _compositionVideoControllers.remove(clipId);
     _compositionVideoLoadGenerations.remove(clipId);
@@ -6755,33 +6783,48 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     try {
       await controller.initialize().timeout(const Duration(seconds: 20));
       if (!_ownsCompositionVideo(clip.id, controller, generation)) {
-        await _removeCompositionVideoController(clip.id);
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       _applyDiscoveredVideoDuration(clip, controller.value.duration);
       await controller.setLooping(false);
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) return null;
+      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
       await controller.setVolume(clip.volume);
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) return null;
+      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
       await controller.setPlaybackSpeed(clip.speed);
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) return null;
+      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
       await controller.seekTo(_localSourceTime(clip, _playback.state.currentTime));
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) return null;
+      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
 
       final listener = () => _syncCompositionVideoState(clip.id);
       _compositionVideoListeners[clip.id] = listener;
       controller.addListener(listener);
       if (shouldPlay && !clip.isReversed) await controller.play();
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) return null;
+      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
       if (mounted) setState(() {});
       return controller;
     } on TimeoutException {
       debugPrint('Composition video initialization timed out: ${clip.id}');
-      await _removeCompositionVideoController(clip.id);
+      await _discardCompositionVideoLoad(clip.id, controller, generation);
       return null;
     } catch (error) {
       debugPrint('Composition video initialization failed (${clip.id}): $error');
-      await _removeCompositionVideoController(clip.id);
+      await _discardCompositionVideoLoad(clip.id, controller, generation);
       return null;
     }
   }
