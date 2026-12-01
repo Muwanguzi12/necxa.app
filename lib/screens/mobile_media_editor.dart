@@ -635,6 +635,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   bool _compositionSyncPending = false;
   int _playbackCommandGeneration = 0;
   int _videoLoadGeneration = 0;
+  int _videoSeekGeneration = 0;
   DateTime _lastAudioSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastVideoSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastCompositionTime = Duration.zero;
@@ -926,6 +927,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       await controller.setVolume(clip.volume);
       await controller.setPlaybackSpeed(clip.speed);
       await _seekVideoToTimeline(
+        controller,
         clip,
         _playback.state.currentTime,
         force: true,
@@ -6698,7 +6700,12 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
               now.difference(_lastVideoSyncAt) >
                   const Duration(milliseconds: 750));
       if (needsVideoCorrection) {
-        await _seekVideoToTimeline(visual, state.currentTime, force: true);
+        await _seekVideoToTimeline(
+          controller,
+          visual,
+          state.currentTime,
+          force: true,
+        );
         _lastVideoSyncAt = now;
       }
       final latestState = _playback.state;
@@ -6868,21 +6875,37 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     return resolved;
   }
 
-  Future<void> _seekVideoToTimeline(
+  Future<bool> _seekVideoToTimeline(
+    VideoPlayerController controller,
     TimelineClip clip,
     Duration timelineTime, {
     bool force = false,
   }) async {
-    final controller = _videoController;
-    if (controller == null || !controller.value.isInitialized) return;
+    // A seek belongs to the exact decoder captured by its caller. Never
+    // resolve _videoController again here: it may now represent another clip.
+    if (!mounted ||
+        !identical(controller, _videoController) ||
+        !controller.value.isInitialized) {
+      return false;
+    }
+
+    final seekGeneration = ++_videoSeekGeneration;
     final target = _localSourceTime(clip, timelineTime);
     final drift = (controller.value.position - target).abs();
-    if (force ||
+    final shouldSeek = force ||
         (!controller.value.isPlaying &&
             drift > const Duration(milliseconds: 40)) ||
-        clip.isReversed) {
-      await controller.seekTo(target);
-    }
+        clip.isReversed;
+    if (!shouldSeek) return true;
+
+    await controller.seekTo(target);
+
+    // The decoder may have been replaced while the platform seek was pending.
+    // The old operation must not report success or trigger follow-up work for
+    // the newly active preview.
+    return mounted &&
+        seekGeneration == _videoSeekGeneration &&
+        identical(controller, _videoController);
   }
 
   void _ensureTimelinePosition() {
