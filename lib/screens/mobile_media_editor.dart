@@ -6701,9 +6701,17 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         await _seekVideoToTimeline(visual, state.currentTime, force: true);
         _lastVideoSyncAt = now;
       }
+      final latestState = _playback.state;
+      final latestActive = TimelinePlaybackController.resolve(
+        _tracks,
+        latestState.currentTime,
+      );
+      final latestVideo = latestActive.ofType(TrackType.video).lastOrNull;
       final shouldPlay =
           commandGeneration == _playbackCommandGeneration &&
-          _playback.state.isPlaying;
+          latestState.isPlaying &&
+          latestVideo?.id == visual.id &&
+          _activeVisualClipId == visual.id;
       if (shouldPlay && !visual.isReversed) {
         if (!controller.value.isPlaying) await controller.play();
       } else if (controller.value.isPlaying) {
@@ -6711,6 +6719,10 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       }
     }
 
+    // Video seeking/decoder calls above are asynchronous too. Re-resolve
+    // audio against the project clock immediately before scheduling audio.
+    state = _playback.state;
+    active = TimelinePlaybackController.resolve(_tracks, state.currentTime);
     final audioClips = <TimelineClip>[
       ...active.ofType(TrackType.audio),
       ...active.ofType(TrackType.music),
