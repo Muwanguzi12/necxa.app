@@ -37,12 +37,38 @@ class TimelinePlaybackState {
   );
 }
 
+/// Active clip plus its stable location in the project track/clip ordering.
+@immutable
+class ActiveTimelineClip {
+  final String trackId;
+  final TrackType trackType;
+  final int trackIndex;
+  final int clipIndex;
+  final TimelineClip clip;
+
+  const ActiveTimelineClip({
+    required this.trackId,
+    required this.trackType,
+    required this.trackIndex,
+    required this.clipIndex,
+    required this.clip,
+  });
+}
+
 class ActiveTimelineItems {
   final Map<TrackType, List<TimelineClip>> byType;
+  final List<ActiveTimelineClip> entries;
 
-  const ActiveTimelineItems(this.byType);
+  const ActiveTimelineItems(
+    this.byType, {
+    this.entries = const <ActiveTimelineClip>[],
+  });
 
   List<TimelineClip> ofType(TrackType type) => byType[type] ?? const [];
+  Iterable<ActiveTimelineClip> entriesOfType(TrackType type) =>
+      entries.where((entry) => entry.trackType == type);
+  Iterable<ActiveTimelineClip> onTrack(String trackId) =>
+      entries.where((entry) => entry.trackId == trackId);
   Iterable<TimelineClip> get all => byType.values.expand((clips) => clips);
 }
 
@@ -51,6 +77,32 @@ class TimelinePlaybackController extends ChangeNotifier {
   Timer? _ticker;
   final Stopwatch _stopwatch = Stopwatch();
   Duration _playOrigin = Duration.zero;
+
+  /// Project timebase used for frame-addressable seeking and stepping.
+  int frameRate;
+
+  TimelinePlaybackController({this.frameRate = 30})
+    : assert(frameRate > 0);
+
+  void setFrameRate(int value) {
+    if (value <= 0) {
+      throw ArgumentError.value(value, 'value', 'Frame rate must be positive');
+    }
+    if (frameRate == value) return;
+    frameRate = value;
+    notifyListeners();
+  }
+
+  Duration get frameDuration => Duration(
+    microseconds: (Duration.microsecondsPerSecond / frameRate).round(),
+  );
+
+  Duration frameTime(int frame) => Duration(
+    microseconds: (frame * Duration.microsecondsPerSecond / frameRate).round(),
+  );
+
+  int frameAt(Duration time) =>
+      (time.inMicroseconds * frameRate / Duration.microsecondsPerSecond).round();
 
   TimelinePlaybackState get state => _state;
 
@@ -70,16 +122,29 @@ class TimelinePlaybackController extends ChangeNotifier {
     Duration time,
   ) {
     final grouped = <TrackType, List<TimelineClip>>{};
-    for (final track in tracks) {
+    final entries = <ActiveTimelineClip>[];
+    for (var trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      final track = tracks[trackIndex];
       if (!track.isVisible) continue;
-      for (final clip in track.clips) {
+      for (var clipIndex = 0; clipIndex < track.clips.length; clipIndex++) {
+        final clip = track.clips[clipIndex];
         if (clip.isHidden) continue;
         if (time >= clip.start && time < clip.start + clip.duration) {
           grouped.putIfAbsent(track.type, () => <TimelineClip>[]).add(clip);
+          entries.add(ActiveTimelineClip(
+            trackId: track.id,
+            trackType: track.type,
+            trackIndex: trackIndex,
+            clipIndex: clipIndex,
+            clip: clip,
+          ));
         }
       }
     }
-    return ActiveTimelineItems(grouped);
+    return ActiveTimelineItems(
+      grouped,
+      entries: List<ActiveTimelineClip>.unmodifiable(entries),
+    );
   }
 
   void updateProject(List<TimelineTrack> tracks) {
@@ -139,6 +204,17 @@ class TimelinePlaybackController extends ChangeNotifier {
     _emit(time: clamped, duration: duration, tracks: tracks);
   }
 
+  /// Seek to a project frame using the configured frame rate.
+  void seekToFrame(int frame, List<TimelineTrack> tracks) {
+    seek(frameTime(frame < 0 ? 0 : frame), tracks);
+  }
+
+  void stepForwardFrame(List<TimelineTrack> tracks) =>
+      seekToFrame(frameAt(_state.currentTime) + 1, tracks);
+
+  void stepBackwardFrame(List<TimelineTrack> tracks) =>
+      seekToFrame(frameAt(_state.currentTime) - 1, tracks);
+
   void setPlaybackRate(double rate, List<TimelineTrack> tracks) {
     final wasPlaying = _state.isPlaying;
     if (wasPlaying) pause();
@@ -147,10 +223,9 @@ class TimelinePlaybackController extends ChangeNotifier {
     if (wasPlaying) play(tracks);
   }
 
-  void stepForward(List<TimelineTrack> tracks) =>
-      seek(_state.currentTime + const Duration(milliseconds: 100), tracks);
-  void stepBackward(List<TimelineTrack> tracks) =>
-      seek(_state.currentTime - const Duration(milliseconds: 100), tracks);
+  /// Keep the existing UI entry points, but make stepping frame-accurate.
+  void stepForward(List<TimelineTrack> tracks) => stepForwardFrame(tracks);
+  void stepBackward(List<TimelineTrack> tracks) => stepBackwardFrame(tracks);
 
   void _emit({
     required Duration time,
