@@ -2,9 +2,9 @@ name: Build Android
 
 on:
   push:
-    branches: [ main, feature/engagement-service-skeleton ]
+    branches: [ main, develop, hardening/code, feature/engagement-service-skeleton ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop, hardening/code ]
   workflow_dispatch:
 
 jobs:
