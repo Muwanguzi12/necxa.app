@@ -169,12 +169,10 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     return value;
   }
 
-  Duration get _frameDuration {
-    final fps = int.tryParse(_selectedFps.replaceAll('fps', '')) ?? 30;
-    return Duration(
-      microseconds: (Duration.microsecondsPerSecond / fps).round(),
-    );
-  }
+  int get _projectFrameRate =>
+      int.tryParse(_selectedFps.replaceAll('fps', '')) ?? 30;
+
+  Duration get _frameDuration => _playback.frameDuration;
 
   Duration _snapToFrame(Duration value) {
     final frameUs = _frameDuration.inMicroseconds;
@@ -867,6 +865,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _tracks = _project.tracks;
     _playback = _project.playback;
     _history = _project.history;
+    _playback.setFrameRate(_projectFrameRate);
     _bottomNavController = TabController(length: 8, vsync: this);
 
     _verticalScrollController.addListener(() {
@@ -1430,7 +1429,11 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
                   '24fps',
                   '30fps',
                   '60fps',
-                ], (value) => setState(() => _selectedFps = value)),
+                ], (value) {
+                  final rate = int.tryParse(value.replaceAll('fps', '')) ?? 30;
+                  setState(() => _selectedFps = value);
+                  _playback.setFrameRate(rate);
+                }),
               ),
               const Spacer(),
               _buildIconButton(Icons.undo, () => _undo(), size: 16),
@@ -7379,12 +7382,12 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
   Future<void> _previousFrame() async {
     await _pauseComposition();
-    _playback.seek(_playback.state.currentTime - _frameDuration, _tracks);
+    _playback.stepBackwardFrame(_tracks);
   }
 
   Future<void> _nextFrame() async {
     await _pauseComposition();
-    _playback.seek(_playback.state.currentTime + _frameDuration, _tracks);
+    _playback.stepForwardFrame(_tracks);
   }
 
   void _toggleTrackVisibility(TimelineTrack track) {
