@@ -52,6 +52,23 @@ class TimelinePlaybackController extends ChangeNotifier {
   final Stopwatch _stopwatch = Stopwatch();
   Duration _playOrigin = Duration.zero;
 
+  /// Project timebase used for frame-addressable seeks and stepping.
+  final int frameRate;
+
+  TimelinePlaybackController({this.frameRate = 30})
+    : assert(frameRate > 0);
+
+  Duration get frameDuration => Duration(
+    microseconds: (Duration.microsecondsPerSecond / frameRate).round(),
+  );
+
+  Duration frameTime(int frame) => Duration(
+    microseconds: (frame * Duration.microsecondsPerSecond / frameRate).round(),
+  );
+
+  int frameAt(Duration time) =>
+      (time.inMicroseconds * frameRate / Duration.microsecondsPerSecond).round();
+
   TimelinePlaybackState get state => _state;
 
   static Duration projectDuration(List<TimelineTrack> tracks) {
@@ -129,6 +146,17 @@ class TimelinePlaybackController extends ChangeNotifier {
     seek(Duration.zero, tracks);
   }
 
+  /// Seek to the nearest project frame, preserving the configured timebase.
+  void seekToFrame(int frame, List<TimelineTrack> tracks) {
+    seek(frameTime(frame < 0 ? 0 : frame), tracks);
+  }
+
+  void stepForwardFrame(List<TimelineTrack> tracks) =>
+      seekToFrame(frameAt(_state.currentTime) + 1, tracks);
+
+  void stepBackwardFrame(List<TimelineTrack> tracks) =>
+      seekToFrame(frameAt(_state.currentTime) - 1, tracks);
+
   void seek(Duration time, List<TimelineTrack> tracks) {
     final duration = projectDuration(tracks);
     final clamped = Duration(
@@ -147,10 +175,9 @@ class TimelinePlaybackController extends ChangeNotifier {
     if (wasPlaying) play(tracks);
   }
 
-  void stepForward(List<TimelineTrack> tracks) =>
-      seek(_state.currentTime + const Duration(milliseconds: 100), tracks);
-  void stepBackward(List<TimelineTrack> tracks) =>
-      seek(_state.currentTime - const Duration(milliseconds: 100), tracks);
+  /// Legacy coarse stepping remains available for existing UI controls.
+  void stepForward(List<TimelineTrack> tracks) => stepForwardFrame(tracks);
+  void stepBackward(List<TimelineTrack> tracks) => stepBackwardFrame(tracks);
 
   void _emit({
     required Duration time,
