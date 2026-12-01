@@ -169,8 +169,11 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     return value;
   }
 
+  int get _projectFrameRate =>
+      int.tryParse(_selectedFps.replaceAll('fps', '')) ?? 30;
+
   Duration get _frameDuration {
-    final fps = int.tryParse(_selectedFps.replaceAll('fps', '')) ?? 30;
+    final fps = _projectFrameRate;
     return Duration(
       microseconds: (Duration.microsecondsPerSecond / fps).round(),
     );
@@ -689,6 +692,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _tracks = _project.tracks;
     _playback = _project.playback;
     _history = _project.history;
+    _playback.setFrameRate(_projectFrameRate);
     _bottomNavController = TabController(length: 8, vsync: this);
 
     _verticalScrollController.addListener(() {
@@ -1271,7 +1275,10 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
                   '24fps',
                   '30fps',
                   '60fps',
-                ], (value) => setState(() => _selectedFps = value)),
+                ], (value) {
+                    setState(() => _selectedFps = value);
+                    _playback.setFrameRate(_projectFrameRate);
+                  }),
               ),
               const Spacer(),
               _buildIconButton(Icons.undo, () => _undo(), size: 16),
