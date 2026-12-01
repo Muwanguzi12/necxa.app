@@ -1461,7 +1461,7 @@ class _UploadScreenState extends State<UploadScreen>
               } else {
                 widget.state.go('community');
               }
-            }, color: accent),
+            }),
 
             PremiumStepper(
               currentStep: _step,
@@ -2064,11 +2064,7 @@ class _UploadScreenState extends State<UploadScreen>
   }
 
   // -- SHARED WIDGETS -------------------------------------------
-  Widget _topBar(
-    String title,
-    VoidCallback onBack, {
-    Color? color,
-  }) {
+  Widget _topBar(String title, VoidCallback onBack) {
     final nextTitle = _step == 0
         ? 'Configure Setup'
         : _step == 1
@@ -2076,8 +2072,6 @@ class _UploadScreenState extends State<UploadScreen>
         : _step == 2
         ? 'Review & Release'
         : 'Publish';
-    final accent = color ?? C.brand;
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       child: SizedBox(
@@ -2172,7 +2166,7 @@ class _UploadScreenState extends State<UploadScreen>
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      onTap: _step < 3 ? _next : _next,
+                      onTap: _next,
                       child: Padding(
                         padding: const EdgeInsets.only(
                           left: 23,
