@@ -42,7 +42,7 @@ import 'services/finance_backend.dart';
 import 'services/finance_deposit_service.dart';
 import 'services/finance_withdrawal_service.dart';
 import 'services/finance_coin_purchase_service.dart';
-import 'package:audio_waveforms/audio_waveforms.dart';
+import 'package:audio_waveforms_gdx_plus/audio_waveforms_gdx_plus.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
