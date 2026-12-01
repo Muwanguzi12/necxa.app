@@ -51,6 +51,145 @@ void main() {
     });
   });
 
+  group('Frame-accurate project clock', () {
+    for (final rate in [24, 25, 30, 60]) {
+      test('seeks and steps one frame at ${rate} FPS', () {
+        final tracks = <TimelineTrack>[
+          TimelineTrack(
+            id: 'video-main',
+            type: TrackType.video,
+            label: 'Video',
+            icon: Icons.videocam,
+            clips: [
+              TimelineClip(
+                id: 'frame-clip',
+                start: Duration.zero,
+                duration: const Duration(seconds: 3),
+                operation: TrimOperation(
+                  start: Duration.zero,
+                  end: const Duration(seconds: 3),
+                  maxDuration: const Duration(seconds: 3),
+                ),
+              ),
+            ],
+          ),
+        ];
+        final clock = TimelinePlaybackController(frameRate: rate);
+        addTearDown(clock.dispose);
+
+        clock.seekToFrame(rate, tracks);
+        expect(clock.state.currentTime, clock.frameTime(rate));
+        expect(clock.frameAt(clock.state.currentTime), rate);
+
+        final before = clock.state.currentTime;
+        clock.stepForwardFrame(tracks);
+        expect(clock.state.currentTime - before, clock.frameDuration);
+        expect(clock.state.currentTime, clock.frameTime(rate + 1));
+      });
+    }
+
+    test('updates the project timebase when FPS changes', () {
+      final clock = TimelinePlaybackController();
+      addTearDown(clock.dispose);
+
+      clock.setFrameRate(24);
+      expect(clock.frameRate, 24);
+      expect(clock.frameDuration, const Duration(microseconds: 41667));
+      expect(clock.frameTime(24), const Duration(seconds: 1));
+      expect(clock.frameAt(const Duration(seconds: 1)), 24);
+    });
+
+    test('resolves active clips with stable track and clip positions', () {
+      final first = TimelineClip(
+        id: 'first',
+        start: Duration.zero,
+        duration: const Duration(seconds: 3),
+        operation: TrimOperation(
+          start: Duration.zero,
+          end: const Duration(seconds: 3),
+          maxDuration: const Duration(seconds: 3),
+        ),
+      );
+      final second = TimelineClip(
+        id: 'second',
+        start: Duration.zero,
+        duration: const Duration(seconds: 3),
+        operation: TrimOperation(
+          start: Duration.zero,
+          end: const Duration(seconds: 3),
+          maxDuration: const Duration(seconds: 3),
+        ),
+      );
+      final tracks = <TimelineTrack>[
+        TimelineTrack(
+          id: 'video-back',
+          type: TrackType.video,
+          label: 'Back',
+          icon: Icons.videocam,
+          clips: [first],
+        ),
+        TimelineTrack(
+          id: 'video-front',
+          type: TrackType.video,
+          label: 'Front',
+          icon: Icons.videocam,
+          clips: [second],
+        ),
+      ];
+
+      final active = TimelinePlaybackController.resolve(
+        tracks,
+        const Duration(seconds: 1),
+      );
+
+      expect(active.entries, hasLength(2));
+      expect(active.entries[0].trackId, 'video-back');
+      expect(active.entries[0].trackIndex, 0);
+      expect(active.entries[0].clipIndex, 0);
+      expect(active.entries[0].clip.id, 'first');
+      expect(active.entries[1].trackId, 'video-front');
+      expect(active.onTrack('video-front').single.clip.id, 'second');
+    });
+
+    test('keeps active clip identity while playhead advances inside the clip', () {
+      final clip = TimelineClip(
+        id: 'same-clip',
+        start: Duration.zero,
+        duration: const Duration(seconds: 5),
+        operation: TrimOperation(
+          start: Duration.zero,
+          end: const Duration(seconds: 5),
+          maxDuration: const Duration(seconds: 5),
+        ),
+      );
+      final tracks = <TimelineTrack>[
+        TimelineTrack(
+          id: 'video-main',
+          type: TrackType.video,
+          label: 'Video',
+          icon: Icons.videocam,
+          clips: [clip],
+        ),
+      ];
+      final clock = TimelinePlaybackController();
+      addTearDown(clock.dispose);
+
+      clock.seek(const Duration(milliseconds: 400), tracks);
+      final activeIds = clock.state.activeClipIds;
+      clock.seek(const Duration(milliseconds: 2400), tracks);
+
+      expect(clock.state.activeClipIds, activeIds);
+      expect(clock.state.currentTime, const Duration(milliseconds: 2400));
+      expect(
+        TimelinePlaybackController.resolve(tracks, clock.state.currentTime)
+            .ofType(TrackType.video)
+            .single
+            .id,
+        'same-clip',
+      );
+    });
+  });
+
   group('Timeline model helpers', () {
     test('creates a track when a clip of that type is added', () {
       final tracks = <TimelineTrack>[
