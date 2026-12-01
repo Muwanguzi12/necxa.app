@@ -53,10 +53,19 @@ class TimelinePlaybackController extends ChangeNotifier {
   Duration _playOrigin = Duration.zero;
 
   /// Project timebase used for frame-addressable seeks and stepping.
-  final int frameRate;
+  int frameRate;
 
   TimelinePlaybackController({this.frameRate = 30})
     : assert(frameRate > 0);
+
+  void setFrameRate(int value) {
+    if (value <= 0) {
+      throw ArgumentError.value(value, 'value', 'Frame rate must be positive');
+    }
+    if (frameRate == value) return;
+    frameRate = value;
+    notifyListeners();
+  }
 
   Duration get frameDuration => Duration(
     microseconds: (Duration.microsecondsPerSecond / frameRate).round(),
