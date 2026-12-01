@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:universal_io/io.dart';
 import 'dart:async';
+import 'dart:ui' as ui show ImageFilter;
 import 'package:flutter/services.dart';
 import '../theme.dart';
 import 'pro_media_editor_screen.dart';
@@ -1597,12 +1598,6 @@ class _UploadScreenState extends State<UploadScreen>
                   widget.state.go('community');
                 }
               },
-              color: accent,
-              action: _step == 0
-                  ? _buildTopAction('Configure Setup', accent, _next)
-                  : (_step == 1
-                      ? _buildTopAction('Open Film Hub', accent, _next)
-                      : null),
             ),
 
             PremiumStepper(
@@ -2512,32 +2507,148 @@ class _UploadScreenState extends State<UploadScreen>
     );
   }
 
-  Widget _topBar(
-    String title,
-    VoidCallback onBack, {
-    Color? color,
-    Widget? action,
-  }) {
-    final activeColor = color ?? C.text;
+  Widget _topBar(String title, VoidCallback onBack) {
+    final nextTitle = switch (_step) {
+      0 => 'Configure Setup',
+      1 => 'Film Hub',
+      2 => 'Review & Release',
+      3 => 'Publish',
+      _ => 'Continue',
+    };
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 12, 16, 0),
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_back_ios_new),
-            onPressed: onBack,
-            color: activeColor,
-          ),
-          Text(
-            title,
-            style: syne(sz: 18, w: FontWeight.w900, c: activeColor),
-          ),
-          const Spacer(),
-          if (action != null) action,
-        ],
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: SizedBox(
+        height: 58,
+        child: Row(
+          children: [
+            Expanded(
+              flex: 5,
+              child: ClipPath(
+                clipper: _UploadBackSegmentClipper(),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(22),
+                  child: BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF32105F).withAlpha(150),
+                        border: Border.all(
+                          color: const Color(0xFFB65CFF).withAlpha(220),
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF9B35FF).withAlpha(105),
+                            blurRadius: 18,
+                            spreadRadius: 1,
+                          ),
+                        ],
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: onBack,
+                          child: Padding(
+                            padding: const EdgeInsets.only(
+                              left: 12,
+                              right: 22,
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.chevron_left_rounded,
+                                  color: Colors.white,
+                                  size: 34,
+                                ),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: syne(
+                                      sz: 13,
+                                      w: FontWeight.w900,
+                                      c: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              flex: 5,
+              child: ClipPath(
+                clipper: _UploadNextSegmentClipper(),
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF00E5FF), Color(0xFF00BDEB)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    border: Border.all(
+                      color: const Color(0xFF62F4FF),
+                      width: 1.5,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF00DFFF).withAlpha(150),
+                        blurRadius: 20,
+                        spreadRadius: 1,
+                      ),
+                    ],
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: _next,
+                      child: Padding(
+                        padding: const EdgeInsets.only(
+                          left: 23,
+                          right: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                nextTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: syne(
+                                  sz: 13,
+                                  w: FontWeight.w900,
+                                  c: Colors.black,
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              color: Colors.black,
+                              size: 32,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
+
 
   Widget _inputField(
     String label,
@@ -2789,6 +2900,48 @@ class _UploadScreenState extends State<UploadScreen>
       ),
     );
   }
+}
+
+
+class _UploadBackSegmentClipper extends CustomClipper<Path> {
+  @override
+  Path getClip(Size size) {
+    const radius = 21.0;
+    const point = 22.0;
+    return Path()
+      ..moveTo(radius, 0)
+      ..lineTo(size.width - point - 8, 0)
+      ..lineTo(size.width, size.height / 2)
+      ..lineTo(size.width - point - 8, size.height)
+      ..lineTo(radius, size.height)
+      ..quadraticBezierTo(0, size.height, 0, size.height - radius)
+      ..lineTo(0, radius)
+      ..quadraticBezierTo(0, 0, radius, 0)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+}
+
+class _UploadNextSegmentClipper extends CustomClipper<Path> {
+  @override
+  Path getClip(Size size) {
+    const radius = 21.0;
+    const notch = 22.0;
+    return Path()
+      ..moveTo(notch, 0)
+      ..lineTo(size.width - radius, 0)
+      ..quadraticBezierTo(size.width, 0, size.width, radius)
+      ..lineTo(size.width, size.height - radius)
+      ..quadraticBezierTo(size.width, size.height, size.width - radius, size.height)
+      ..lineTo(notch, size.height)
+      ..lineTo(0, size.height / 2)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }
 
 class _UpperCaseTextFormatter extends TextInputFormatter {
