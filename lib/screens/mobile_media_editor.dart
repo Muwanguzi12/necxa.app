@@ -779,6 +779,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   final Map<String, VideoPlayerController> _compositionVideoControllers =
       <String, VideoPlayerController>{};
   final Map<String, int> _compositionVideoLoadGenerations = <String, int>{};
+  final Map<String, String> _compositionVideoTrackIds = <String, String>{};
   final Map<String, double> _compositionVideoVolumes = <String, double>{};
   final Map<String, double> _compositionVideoSpeeds = <String, double>{};
   final Map<String, VoidCallback> _compositionVideoListeners =
@@ -1091,6 +1092,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     _compositionVideoControllers.clear();
     _compositionVideoListeners.clear();
     _compositionVideoLoadGenerations.clear();
+    _compositionVideoTrackIds.clear();
     _compositionVideoVolumes.clear();
     _compositionVideoSpeeds.clear();
     _reversePlaybackTimer?.cancel();
@@ -7016,6 +7018,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     }
     _compositionVideoControllers.remove(clipId);
     _compositionVideoLoadGenerations.remove(clipId);
+    _compositionVideoTrackIds.remove(clipId);
     _compositionVideoVolumes.remove(clipId);
     _compositionVideoSpeeds.remove(clipId);
     final listener = _compositionVideoListeners.remove(clipId);
@@ -7030,6 +7033,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   Future<void> _removeCompositionVideoController(String clipId) async {
     final controller = _compositionVideoControllers.remove(clipId);
     _compositionVideoLoadGenerations.remove(clipId);
+    _compositionVideoTrackIds.remove(clipId);
     _compositionVideoVolumes.remove(clipId);
     _compositionVideoSpeeds.remove(clipId);
     final listener = _compositionVideoListeners.remove(clipId);
@@ -7065,6 +7069,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     final generation = ++_compositionVideoGeneration;
     _compositionVideoControllers[clip.id] = controller;
     _compositionVideoLoadGenerations[clip.id] = generation;
+    _compositionVideoTrackIds[clip.id] = trackId;
     if (!clip.isProxyReady) _generateProxyForClip(clip);
 
     try {
@@ -7157,9 +7162,15 @@ mounted) {
     int commandGeneration,
   ) async {
     final entries = active.entriesOfType(TrackType.video).toList();
-    final activeIds = entries.map((entry) => entry.clip.id).toSet();
+    final activeTrackByClipId = <String, String>{
+      for (final entry in entries) entry.clip.id: entry.trackId,
+    };
     final staleIds = _compositionVideoControllers.keys
-        .where((id) => !activeIds.contains(id))
+        .where(
+          (id) =>
+              activeTrackByClipId[id] == null ||
+              activeTrackByClipId[id] != _compositionVideoTrackIds[id],
+        )
         .toList();
     for (final id in staleIds) {
       await _removeCompositionVideoController(id);
