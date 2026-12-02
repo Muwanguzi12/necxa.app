@@ -6962,13 +6962,20 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
   bool _ownsCompositionVideo(
     String clipId,
+    String trackId,
     VideoPlayerController controller,
     int generation,
   ) {
+    final activeOnTrack = TimelinePlaybackController.resolve(
+      _tracks,
+      _playback.state.currentTime,
+    ).entriesOfType(TrackType.video).any(
+      (entry) => entry.clip.id == clipId && entry.trackId == trackId,
+    );
     return mounted &&
         _compositionVideoLoadGenerations[clipId] == generation &&
         identical(_compositionVideoControllers[clipId], controller) &&
-        _isVideoClipActiveById(clipId);
+        activeOnTrack;
   }
 
   bool _isVideoClipActiveById(String clipId) {
@@ -7022,9 +7029,11 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
   }
 
   Future<VideoPlayerController?> _ensureCompositionVideoController(
-    TimelineClip clip,
+    ActiveTimelineClip activeEntry,
     bool shouldPlay,
   ) async {
+    final clip = activeEntry.clip;
+    final trackId = activeEntry.trackId;
     final existing = _compositionVideoControllers[clip.id];
     if (existing != null && existing.value.isInitialized) return existing;
     if (existing != null) return null;
@@ -7044,32 +7053,32 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
 
     try {
       await controller.initialize().timeout(const Duration(seconds: 20));
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       _applyDiscoveredVideoDuration(clip, controller.value.duration);
       await controller.setLooping(false);
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       await controller.setVolume(clip.volume);
       _compositionVideoVolumes[clip.id] = clip.volume;
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       await controller.setPlaybackSpeed(clip.speed);
       _compositionVideoSpeeds[clip.id] = clip.speed;
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       await controller.seekTo(
         _localSourceTime(clip, _playback.state.currentTime),
       );
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
@@ -7078,7 +7087,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       _compositionVideoListeners[clip.id] = listener;
       controller.addListener(listener);
       if (shouldPlay && !clip.isReversed) await controller.play();
-      if (!_ownsCompositionVideo(clip.id, controller, generation)) {
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
@@ -7094,6 +7103,20 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         }
       }
       if (mounted) {
+        _showSnack(
+          'Large video detected; preview is using lightweight fallback.',
+        );
+      }
+      return null;
+    } catch (error) {
+      debugPrint(
+        'Composition video initialization failed (${clip.id}): $error',
+      );
+      await _discardCompositionVideoLoad(clip.id, controller, generation);
+      return null;
+    }
+  }
+mounted) {
         _showSnack(
           'Large video detected; preview is using lightweight fallback.',
         );
@@ -7128,7 +7151,7 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
     for (final entry in entries) {
       if (!_compositionVideoControllers.containsKey(entry.clip.id)) {
         pendingLoads.add(
-          _ensureCompositionVideoController(entry.clip, state.isPlaying),
+          _ensureCompositionVideoController(entry, state.isPlaying),
         );
       }
     }
@@ -7146,12 +7169,24 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         continue;
       }
 
+      final generation = _compositionVideoLoadGenerations[clip.id];
+      if (generation == null ||
+          !_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+        continue;
+      }
+
       if (_compositionVideoVolumes[clip.id] != clip.volume) {
         await controller.setVolume(clip.volume);
+        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+          continue;
+        }
         _compositionVideoVolumes[clip.id] = clip.volume;
       }
       if (_compositionVideoSpeeds[clip.id] != clip.speed) {
         await controller.setPlaybackSpeed(clip.speed);
+        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+          continue;
+        }
         _compositionVideoSpeeds[clip.id] = clip.speed;
       }
 
@@ -7162,10 +7197,10 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           !controller.value.isPlaying ||
           drift > const Duration(milliseconds: 350);
       if (shouldSeek) {
-        final generation = _compositionVideoLoadGenerations[clip.id];
-        if (generation == null) continue;
         await controller.seekTo(target);
-        if (!_ownsCompositionVideo(clip.id, controller, generation)) continue;
+        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+          continue;
+        }
       }
 
       final shouldPlay =
@@ -7175,8 +7210,14 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
           !clip.isReversed;
       if (shouldPlay && !controller.value.isPlaying) {
         await controller.play();
+        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+          continue;
+        }
       } else if (!shouldPlay && controller.value.isPlaying) {
         await controller.pause();
+        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+          continue;
+        }
       }
     }
 
