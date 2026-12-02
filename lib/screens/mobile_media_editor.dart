@@ -7202,20 +7202,35 @@ mounted) {
 
       final generation = _compositionVideoLoadGenerations[clip.id];
       if (generation == null ||
-          !_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+          !_ownsCompositionVideo(
+            clip.id,
+            entry.trackId,
+            controller,
+            generation,
+          )) {
         continue;
       }
 
       if (_compositionVideoVolumes[clip.id] != clip.volume) {
         await controller.setVolume(clip.volume);
-        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+        if (!_ownsCompositionVideo(
+          clip.id,
+          entry.trackId,
+          controller,
+          generation,
+        )) {
           continue;
         }
         _compositionVideoVolumes[clip.id] = clip.volume;
       }
       if (_compositionVideoSpeeds[clip.id] != clip.speed) {
         await controller.setPlaybackSpeed(clip.speed);
-        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+        if (!_ownsCompositionVideo(
+          clip.id,
+          entry.trackId,
+          controller,
+          generation,
+        )) {
           continue;
         }
         _compositionVideoSpeeds[clip.id] = clip.speed;
@@ -7245,12 +7260,22 @@ mounted) {
           !clip.isReversed;
       if (shouldPlay && !controller.value.isPlaying) {
         await controller.play();
-        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+        if (!_ownsCompositionVideo(
+          clip.id,
+          entry.trackId,
+          controller,
+          generation,
+        )) {
           continue;
         }
       } else if (!shouldPlay && controller.value.isPlaying) {
         await controller.pause();
-        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
+        if (!_ownsCompositionVideo(
+          clip.id,
+          entry.trackId,
+          controller,
+          generation,
+        )) {
           continue;
         }
       }
