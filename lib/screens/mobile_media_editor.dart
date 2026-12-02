@@ -6978,6 +6978,22 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         activeOnTrack;
   }
 
+  Future<bool> _seekCompositionVideoToTimeline({
+    required String clipId,
+    required String trackId,
+    required VideoPlayerController controller,
+    required int generation,
+    required Duration target,
+  }) async {
+    // Capture and validate the exact decoder before starting the asynchronous
+    // seek. Never look up a potentially replaced controller after the await.
+    if (!_ownsCompositionVideo(clipId, trackId, controller, generation)) {
+      return false;
+    }
+    await controller.seekTo(target);
+    return _ownsCompositionVideo(clipId, trackId, controller, generation);
+  }
+
   bool _isVideoClipActiveById(String clipId) {
     return TimelinePlaybackController.resolve(
       _tracks,
@@ -7069,24 +7085,20 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         return null;
       }
       _compositionVideoVolumes[clip.id] = clip.volume;
-      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
-        await _discardCompositionVideoLoad(clip.id, controller, generation);
-        return null;
-      }
       await controller.setPlaybackSpeed(clip.speed);
       if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       _compositionVideoSpeeds[clip.id] = clip.speed;
-      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
-        await _discardCompositionVideoLoad(clip.id, controller, generation);
-        return null;
-      }
-      await controller.seekTo(
-        _localSourceTime(clip, _playback.state.currentTime),
+      final seekOwned = await _seekCompositionVideoToTimeline(
+        clipId: clip.id,
+        trackId: trackId,
+        controller: controller,
+        generation: generation,
+        target: _localSourceTime(clip, _playback.state.currentTime),
       );
-      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
+      if (!seekOwned) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
@@ -7205,10 +7217,14 @@ mounted) {
           !controller.value.isPlaying ||
           drift > const Duration(milliseconds: 350);
       if (shouldSeek) {
-        await controller.seekTo(target);
-        if (!_ownsCompositionVideo(clip.id, entry.trackId, controller, generation)) {
-          continue;
-        }
+        final seekOwned = await _seekCompositionVideoToTimeline(
+          clipId: clip.id,
+          trackId: entry.trackId,
+          controller: controller,
+          generation: generation,
+          target: target,
+        );
+        if (!seekOwned) continue;
       }
 
       final shouldPlay =
