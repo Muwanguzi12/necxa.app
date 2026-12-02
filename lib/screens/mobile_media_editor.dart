@@ -7141,21 +7141,6 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
       return null;
     }
   }
-mounted) {
-        _showSnack(
-          'Large video detected; preview is using lightweight fallback.',
-        );
-      }
-      return null;
-    } catch (error) {
-      debugPrint(
-        'Composition video initialization failed (${clip.id}): $error',
-      );
-      await _discardCompositionVideoLoad(clip.id, controller, generation);
-      return null;
-    }
-  }
-
   Future<void> _syncCompositionVideoLayers(
     TimelinePlaybackState state,
     ActiveTimelineItems active,
