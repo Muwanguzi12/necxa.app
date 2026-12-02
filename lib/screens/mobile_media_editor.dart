@@ -7064,12 +7064,20 @@ class _MobileMediaEditorState extends State<MobileMediaEditor>
         return null;
       }
       await controller.setVolume(clip.volume);
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
       _compositionVideoVolumes[clip.id] = clip.volume;
       if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
         return null;
       }
       await controller.setPlaybackSpeed(clip.speed);
+      if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
+        await _discardCompositionVideoLoad(clip.id, controller, generation);
+        return null;
+      }
       _compositionVideoSpeeds[clip.id] = clip.speed;
       if (!_ownsCompositionVideo(clip.id, trackId, controller, generation)) {
         await _discardCompositionVideoLoad(clip.id, controller, generation);
