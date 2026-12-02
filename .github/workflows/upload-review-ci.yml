@@ -1,0 +1,79 @@
+name: Upload Review CI
+
+on:
+  push:
+    branches:
+      - upload-review
+    paths:
+      - '**.dart'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - '.github/workflows/upload-review-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upload-review-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    name: Flutter analyze and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout upload-review
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: false
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Print toolchain and commit
+        run: |
+          flutter --version
+          dart --version
+          echo "Commit: $GITHUB_SHA"
+          echo "Branch: $GITHUB_REF_NAME"
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check formatting of playback foundation files
+        run: |
+          dart format --output=none --set-exit-if-changed \
+            lib/screens/mobile_media_editor.dart \
+            lib/services/timeline_playback_controller.dart \
+            test/timeline_model_test.dart
+
+      - name: Analyze Flutter project
+        run: flutter analyze --no-pub
+
+      - name: Run Flutter tests with coverage
+        run: flutter test --no-pub --coverage
+
+      - name: Upload coverage report
+        if: always() && hashFiles('coverage/lcov.info') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: upload-review-coverage-${{ github.run_number }}-${{ github.sha }}
+          path: coverage/lcov.info
+          if-no-files-found: ignore
+          retention-days: 14
