@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../theme.dart';
 import '../app_state.dart';
 import '../widgets/necxa_bottom_nav.dart';
+import '../services/screen_wakelock_service.dart';
 import 'live_studio_screen.dart';
 
 class LiveHubScreen extends StatefulWidget {
@@ -19,10 +20,12 @@ class _LiveHubScreenState extends State<LiveHubScreen> {
   bool _loading = true;
   List<Map<String, dynamic>> _activeStreams = [];
   Timer? _refreshTimer;
+  String get _wakeLockId => 'live_hub_${identityHashCode(this)}';
 
   @override
   void initState() {
     super.initState();
+    ScreenWakeLockService.instance.acquire(_wakeLockId);
     _fetchStreams();
     _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted) _fetchStreams(quiet: true);
@@ -31,6 +34,7 @@ class _LiveHubScreenState extends State<LiveHubScreen> {
 
   @override
   void dispose() {
+    ScreenWakeLockService.instance.release(_wakeLockId);
     _refreshTimer?.cancel();
     super.dispose();
   }

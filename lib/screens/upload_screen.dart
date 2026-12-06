@@ -1582,10 +1582,10 @@ class _UploadScreenState extends State<UploadScreen>
       body: SafeArea(
         child: Column(
           children: [
-            _topBar(
-              _getStepTitle(),
-              () {
-                if (_step > 0) {
+            UploadChevronTopBar(
+              title: _getStepTitle(),
+              onBack: () {
+                if (_step > 0 && _step < 99) {
                   final previousStep = _step;
                   setState(() => _step--);
                   if (_step == 2) {
@@ -1597,12 +1597,8 @@ class _UploadScreenState extends State<UploadScreen>
                   widget.state.go('community');
                 }
               },
-              color: accent,
-              action: _step == 0
-                  ? _buildTopAction('Configure Setup', accent, _next)
-                  : (_step == 1
-                      ? _buildTopAction('Open Film Hub', accent, _next)
-                      : null),
+              actionLabel: _getTopActionLabel(),
+              onAction: _step < 99 ? _next : null,
             ),
 
             PremiumStepper(
@@ -1642,6 +1638,21 @@ class _UploadScreenState extends State<UploadScreen>
         return 'Review & Release';
       default:
         return 'Upload Portal';
+    }
+  }
+
+  String? _getTopActionLabel() {
+    switch (_step) {
+      case 0:
+        return 'Configure Setup';
+      case 1:
+        return 'Open Film Hub';
+      case 2:
+        return 'Final Review';
+      case 3:
+        return 'Publish Now';
+      default:
+        return null;
     }
   }
 
@@ -2472,73 +2483,6 @@ class _UploadScreenState extends State<UploadScreen>
   }
 
   // -- SHARED WIDGETS -------------------------------------------
-  Widget _buildTopAction(String label, Color accent, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: accent,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: accent.withAlpha(77),
-              blurRadius: 12,
-              spreadRadius: 0,
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label.toUpperCase(),
-              style: syne(
-                sz: 11,
-                w: FontWeight.w900,
-                c: Colors.black,
-                ls: 1,
-              ),
-            ),
-            const SizedBox(width: 4),
-            const Icon(
-              Icons.arrow_forward_ios_rounded,
-              size: 11,
-              color: Colors.black,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _topBar(
-    String title,
-    VoidCallback onBack, {
-    Color? color,
-    Widget? action,
-  }) {
-    final activeColor = color ?? C.text;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 12, 16, 0),
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_back_ios_new),
-            onPressed: onBack,
-            color: activeColor,
-          ),
-          Text(
-            title,
-            style: syne(sz: 18, w: FontWeight.w900, c: activeColor),
-          ),
-          const Spacer(),
-          if (action != null) action,
-        ],
-      ),
-    );
-  }
-
   Widget _inputField(
     String label,
     String hint,

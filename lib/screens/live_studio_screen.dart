@@ -21,6 +21,7 @@ import 'package:share_plus/share_plus.dart';
 import '../widgets/live_studio/live_enforcement_overlay.dart';
 import '../utils/error_handler.dart';
 import '../services/filter_catalogue_service.dart';
+import '../services/screen_wakelock_service.dart';
 import '../effects_engine/necxa_effects_engine.dart';
 
 enum _GuestJoinMode { video, audioOnly }
@@ -198,6 +199,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     super.initState();
     _channelName = widget.channelName;
     WidgetsBinding.instance.addObserver(this);
+    ScreenWakeLockService.instance.acquire('live_studio_${identityHashCode(this)}');
     // Check cached verification state BEFORE calling initAgora.
     // If already verified within 30 days the user goes live with zero friction.
     unawaited(_prepareLiveStudio());
@@ -1345,6 +1347,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
         debugPrint('Necxa Live: Dispose cleanup failed: $error');
       }),
     );
+    ScreenWakeLockService.instance.release('live_studio_${identityHashCode(this)}');
     super.dispose();
   }
 

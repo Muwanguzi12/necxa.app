@@ -23,6 +23,7 @@ import '../widgets/follow_sync_button.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../services/commerce_service.dart';
+import '../services/screen_wakelock_service.dart';
 import '../utils/content_sanitizer.dart';
 
 String? _extractListingImageUrl(dynamic value) {
@@ -110,9 +111,12 @@ class _CommunityScreenState extends State<CommunityScreen> {
   List<Map<String, dynamic>> _activeLiveStreams = [];
   Timer? _liveRefreshTimer;
 
+  String get _wakeLockId => 'community_${identityHashCode(this)}';
+
   @override
   void initState() {
     super.initState();
+    ScreenWakeLockService.instance.acquire(_wakeLockId);
     final pendingDestination = widget.state.pendingDestinationTab;
     _selectedTab = communityDestinationTabIndex(
       pendingDestination ?? widget.state.creatorTab,
@@ -190,6 +194,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   @override
   void dispose() {
+    ScreenWakeLockService.instance.release(_wakeLockId);
     _liveRefreshTimer?.cancel();
     widget.state.removeListener(_onStateUpdate);
     _pageController.dispose();

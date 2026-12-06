@@ -5,6 +5,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.view.WindowManager
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
 import com.cloudwebrtc.webrtc.video.LocalVideoTrack
 import java.security.KeyPairGenerator
@@ -16,12 +17,29 @@ import java.math.BigInteger
 class MainActivity : FlutterFragmentActivity() {
   private val channelName = "com.necxa/liveness_keystore"
   private val faceEffectChannelName = "com.necxa/live_beauty"
+  private val keepScreenOnChannelName = "com.necxa/keep_screen_on"
   private val alias = "necxa_liveness_p256"
   private val b64 = Base64.getUrlEncoder().withoutPadding()
   private val processors = mutableMapOf<String, FaceBeautyFrameProcessor>()
 
   override fun configureFlutterEngine(engine: FlutterEngine) {
     super.configureFlutterEngine(engine)
+    MethodChannel(engine.dartExecutor.binaryMessenger, keepScreenOnChannelName).setMethodCallHandler { call, result ->
+      when (call.method) {
+        "setKeepScreenOn" -> {
+          val enabled = call.argument<Boolean>("enabled") ?: false
+          runOnUiThread {
+            if (enabled) {
+              window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+              window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+          }
+          result.success(enabled)
+        }
+        else -> result.notImplemented()
+      }
+    }
     MethodChannel(engine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
       try {
         when (call.method) {
@@ -160,6 +178,7 @@ class MainActivity : FlutterFragmentActivity() {
   }
 
   override fun onDestroy() {
+    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     processors.values.forEach(FaceBeautyFrameProcessor::close)
     processors.clear()
     super.onDestroy()
