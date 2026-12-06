@@ -1354,6 +1354,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
           hostAvatar:
               (stream['avatar'] ?? (stream['metadata'] as Map?)?['avatar'])
                   ?.toString(),
+          initialStreams: List<Map<String, dynamic>>.from(_activeLiveStreams),
         ),
       ),
     );

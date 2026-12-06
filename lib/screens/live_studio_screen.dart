@@ -22,6 +22,7 @@ import '../widgets/live_studio/live_enforcement_overlay.dart';
 import '../utils/error_handler.dart';
 import '../services/filter_catalogue_service.dart';
 import '../services/screen_wakelock_service.dart';
+import '../utils/live_stream_queue.dart';
 import '../effects_engine/necxa_effects_engine.dart';
 
 enum _GuestJoinMode { video, audioOnly }
@@ -33,6 +34,8 @@ class LiveStudioScreen extends StatefulWidget {
   final String? hostId;
   final String? hostName;
   final String? hostAvatar;
+  final List<Map<String, dynamic>>? initialStreams;
+  final int? initialStreamIndex;
 
   const LiveStudioScreen({
     super.key,
@@ -42,6 +45,8 @@ class LiveStudioScreen extends StatefulWidget {
     this.hostId,
     this.hostName,
     this.hostAvatar,
+    this.initialStreams,
+    this.initialStreamIndex,
   });
 
   @override
@@ -65,7 +70,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     if (widget.isHost) {
       candidate = widget.state.myDisplayName;
     } else {
-      candidate = widget.hostName;
+      candidate = _activeHostName;
     }
     final normalized = candidate?.trim() ?? '';
     return normalized.isEmpty ? 'Necxa Creator' : normalized;
@@ -78,7 +83,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     if (widget.isHost) {
       candidate = widget.state.myAvatarUrl;
     } else {
-      candidate = widget.hostAvatar;
+      candidate = _activeHostAvatar;
     }
     return candidate?.trim() ?? '';
   }
@@ -168,9 +173,20 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   final Set<String> _fetchingParticipantIds = <String>{};
   final Set<String> _failedParticipantIds = <String>{};
   final List<Map<String, dynamic>> _reactionBursts = [];
+  List<Map<String, dynamic>> _liveQueue = const [];
+  int _liveQueueIndex = 0;
+  String? _activeHostId;
+  String? _activeHostName;
+  String? _activeHostAvatar;
+  double _verticalDragOffset = 0.0;
+  bool _isDraggingLive = false;
+  bool _isSwitchingStream = false;
+  int _streamSwitchGeneration = 0;
+  bool _showSwipeHint = false;
+  Timer? _swipeHintTimer;
 
   // -- Smart Live Verification State --------------------------------------
-  // Silent background face pulse timer � fires every 5 minutes while live as host.
+  // Silent background face pulse timer  fires every 5 minutes while live as host.
   Timer? _facePulseTimer;
   static const Duration _facePulseInterval = Duration(minutes: 5);
   // Full re-verification is required once every 30 days.
@@ -186,7 +202,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   String? get _hostUserId {
     final backendHostId = _liveSummary['hostId']?.toString().trim() ?? '';
     if (backendHostId.isNotEmpty) return backendHostId;
-    return widget.hostId ?? (widget.isHost ? widget.state.user?.id : null);
+    return _activeHostId ?? (widget.isHost ? widget.state.user?.id : null);
   }
 
   int get _viewerCount {
@@ -198,11 +214,30 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   void initState() {
     super.initState();
     _channelName = widget.channelName;
+    _activeHostId = widget.hostId;
+    _activeHostName = widget.hostName;
+    _activeHostAvatar = widget.hostAvatar;
+    _liveQueue = LiveStreamQueue.normalizeQueue(
+      widget.initialStreams,
+      currentChannelId: _channelName,
+      currentHostId: _activeHostId,
+      currentHostName: _activeHostName,
+      currentHostAvatar: _activeHostAvatar,
+    );
+    _liveQueueIndex = LiveStreamQueue.indexOfChannel(_liveQueue, _channelName);
+    if (widget.initialStreamIndex != null &&
+        widget.initialStreamIndex! >= 0 &&
+        widget.initialStreamIndex! < _liveQueue.length) {
+      _liveQueueIndex = widget.initialStreamIndex!;
+    }
     WidgetsBinding.instance.addObserver(this);
     ScreenWakeLockService.instance.acquire('live_studio_${identityHashCode(this)}');
     // Check cached verification state BEFORE calling initAgora.
     // If already verified within 30 days the user goes live with zero friction.
     unawaited(_prepareLiveStudio());
+    if (!widget.isHost) {
+      unawaited(_refreshLiveQueue(showHintOnDiscover: true));
+    }
 
     _commentsScrollController.addListener(_onCommentsScrolled);
     // Channel-scoped sync starts only after the backend has returned the
@@ -284,7 +319,12 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     if (event['streamEnded'] == true) {
       setState(() => _reactionBursts.clear());
       if (!widget.isHost) {
-        _showToast('This live session has ended.');
+        unawaited(_refreshLiveQueue());
+        _showToast(
+          _liveQueue.length > 1
+              ? 'This live ended. Swipe up or down to watch another live.'
+              : 'This live session has ended.',
+        );
       }
       return;
     }
@@ -1000,7 +1040,8 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     );
   }
 
-  Future<void> _initLiveKit() async {
+  Future<void> _initLiveKit({int? switchGeneration}) async {
+    final generation = switchGeneration ?? _streamSwitchGeneration;
     if (!mounted || _isInitializing) return;
     _isInitializing = true;
     final liveService = widget.state.live;
@@ -1015,6 +1056,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
       }
 
       await liveService.init();
+      if (!mounted || generation != _streamSwitchGeneration) return;
 
       if (widget.isHost) {
         _channelName = await liveService.prepareStreaming(widget.channelName);
@@ -1022,7 +1064,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
         await liveService.joinAsViewer(_channelName);
       }
 
-      if (!mounted) return;
+      if (!mounted || generation != _streamSwitchGeneration) return;
       widget.state.setLiveChannel(_channelName, isHosting: widget.isHost);
       setState(() {
         _localUserJoined = true;
@@ -1032,6 +1074,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
       if (!widget.isHost) {
         _startChannelSync();
         await _syncLiveState();
+        if (!mounted || generation != _streamSwitchGeneration) return;
         _eventCursor ??= '0';
         _startLiveEventSync();
       }
@@ -1044,7 +1087,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
       if (widget.isHost && !_hostInGreenRoom) _startSilentFacePulse();
     } catch (e, stackTrace) {
       debugPrint('Necxa Live: Startup failed: $e\n$stackTrace');
-      if (!mounted) return;
+      if (!mounted || generation != _streamSwitchGeneration) return;
       final errStr = e.toString();
       final is403 =
           errStr.contains('403') ||
@@ -1067,6 +1110,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
             lastVerified == null ||
             DateTime.now().difference(lastVerified) > _reverifyPeriod;
 
+        if (!mounted || generation != _streamSwitchGeneration) return;
         if (verified && _automaticAuthRetries < _maxAutomaticAuthRetries) {
           _automaticAuthRetries++;
           await _markLiveVerified();
@@ -1091,15 +1135,19 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
         setState(() => _initError = _liveStartupError(e));
       }
     } finally {
-      _isInitializing = false;
+      if (generation == _streamSwitchGeneration) {
+        _isInitializing = false;
+      }
     }
 
-    if (retryAfterDelay && mounted) {
+    if (retryAfterDelay && mounted && generation == _streamSwitchGeneration) {
       debugPrint(
         'Necxa Live: Authentication is still propagating; retrying once.',
       );
       await Future.delayed(const Duration(seconds: 2));
-      if (mounted) await _initLiveKit();
+      if (mounted && generation == _streamSwitchGeneration) {
+        await _initLiveKit(switchGeneration: generation);
+      }
     }
   }
 
@@ -1333,6 +1381,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     _commentsTimer?.cancel();
     _giftStatsTimer?.cancel();
     _promotionTimer?.cancel();
+    _swipeHintTimer?.cancel();
     _liveStateSignalTimer?.cancel();
     _eventsSubscription?.cancel();
     _controlEventsSubscription?.cancel();
@@ -4185,57 +4234,461 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
 
   // Enforcement card moved to lib/widgets/live_studio/live_enforcement_overlay.dart
 
+  bool get _canSwipeBetweenLives =>
+      !widget.isHost &&
+      !_isCoHosting &&
+      !_hostInGreenRoom &&
+      !_requiresVerification &&
+      !_isEnforcementActive &&
+      !_isSwitchingStream;
+
+  Future<void> _refreshLiveQueue({bool showHintOnDiscover = false}) async {
+    if (widget.isHost || !mounted) return;
+    try {
+      final streams = await widget.state.live.getActiveStreams();
+      if (!mounted || widget.isHost) return;
+      final normalized = LiveStreamQueue.normalizeQueue(
+        streams,
+        currentChannelId: _channelName,
+        currentHostId: _activeHostId,
+        currentHostName: _activeHostName,
+        currentHostAvatar: _activeHostAvatar,
+      );
+      final idx = LiveStreamQueue.indexOfChannel(normalized, _channelName);
+      final hadSingle = _liveQueue.length <= 1;
+      setState(() {
+        _liveQueue = normalized;
+        _liveQueueIndex = idx >= 0 ? idx : 0;
+      });
+      if ((showHintOnDiscover || hadSingle) && _liveQueue.length > 1) {
+        _revealSwipeHint();
+      }
+    } catch (e) {
+      debugPrint('Necxa Live: Queue refresh failed: $e');
+    }
+  }
+
+  void _revealSwipeHint() {
+    if (!mounted || widget.isHost || _liveQueue.length <= 1) return;
+    _swipeHintTimer?.cancel();
+    setState(() => _showSwipeHint = true);
+    _swipeHintTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _showSwipeHint = false);
+    });
+  }
+
+  void _onViewerVerticalDragStart(DragStartDetails details) {
+    if (!_canSwipeBetweenLives) return;
+    setState(() {
+      _isDraggingLive = true;
+      _verticalDragOffset = 0;
+    });
+    if (_liveQueue.length <= 1) {
+      unawaited(_refreshLiveQueue());
+    }
+  }
+
+  void _onViewerVerticalDragUpdate(DragUpdateDetails details) {
+    if (!_canSwipeBetweenLives || !_isDraggingLive) return;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final hasOtherLives = _liveQueue.length > 1;
+    final factor = hasOtherLives ? 1.0 : 0.25;
+    final maxExtent = hasOtherLives ? screenHeight * 0.55 : 90.0;
+    setState(() {
+      _verticalDragOffset = (_verticalDragOffset + details.delta.dy * factor)
+          .clamp(-maxExtent, maxExtent);
+    });
+  }
+
+  Future<void> _onViewerVerticalDragEnd(DragEndDetails details) async {
+    if (!_isDraggingLive) return;
+    final offset = _verticalDragOffset;
+    final velocity = details.primaryVelocity ?? 0.0;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+
+    final wantsNext = offset < -screenHeight * 0.14 || velocity < -380;
+    final wantsPrev = offset > screenHeight * 0.14 || velocity > 380;
+
+    setState(() => _isDraggingLive = false);
+
+    if (!wantsNext && !wantsPrev) {
+      setState(() => _verticalDragOffset = 0);
+      return;
+    }
+
+    final delta = wantsNext ? 1 : -1;
+    if (_liveQueue.length <= 1) {
+      setState(() => _verticalDragOffset = 0);
+      await _refreshLiveQueue();
+      if (!mounted) return;
+      if (_liveQueue.length <= 1) {
+        _showToast('No other live streams active right now.');
+        return;
+      }
+    }
+
+    final targetIndex = LiveStreamQueue.adjacentIndex(
+      _liveQueue,
+      _liveQueueIndex,
+      delta,
+    );
+    if (targetIndex == null) {
+      setState(() => _verticalDragOffset = 0);
+      return;
+    }
+
+    await _switchToStream(targetIndex, delta: delta);
+  }
+
+  void _onViewerVerticalDragCancel() {
+    if (!_isDraggingLive) return;
+    setState(() {
+      _isDraggingLive = false;
+      _verticalDragOffset = 0;
+    });
+  }
+
+  Future<void> _switchToStream(int targetIndex, {int delta = 1}) async {
+    if (widget.isHost || _isCoHosting || !mounted) return;
+    if (targetIndex < 0 || targetIndex >= _liveQueue.length) return;
+    final target = _liveQueue[targetIndex];
+    final targetChannelId = LiveStreamQueue.channelIdOf(target);
+    if (targetChannelId.isEmpty || targetChannelId == _channelName) {
+      setState(() => _verticalDragOffset = 0);
+      return;
+    }
+
+    final gen = ++_streamSwitchGeneration;
+    _commentsTimer?.cancel();
+    _giftStatsTimer?.cancel();
+    _promotionTimer?.cancel();
+    _liveStateSignalTimer?.cancel();
+    _eventsSubscription?.cancel();
+    _controlEventsSubscription?.cancel();
+    _giftEventsSubscription?.cancel();
+
+    setState(() {
+      _isSwitchingStream = true;
+      _verticalDragOffset = 0;
+      _liveQueueIndex = targetIndex;
+      _channelName = targetChannelId;
+      _activeHostId = LiveStreamQueue.hostIdOf(target);
+      _activeHostName = LiveStreamQueue.hostNameOf(target);
+      _activeHostAvatar = LiveStreamQueue.hostAvatarOf(target);
+      _localUserJoined = false;
+      _initError = null;
+      _requiresVerification = false;
+      _isEnforcementActive = false;
+      _enforcementReason = null;
+      _isRequestPending = false;
+      _isCoHosting = false;
+      _isInitializing = false;
+      _automaticAuthRetries = 0;
+      _liveSummary = {};
+      _giftSummary = {};
+      _liveComments = [];
+      _commentBeforeCursor = null;
+      _commentSyncCursor = null;
+      _hasMoreComments = true;
+      _eventCursor = null;
+      _handledEventKeys.clear();
+      _reactionBursts.clear();
+      _moderatorGuestIds.clear();
+      _participantProfiles.clear();
+      _fetchingParticipantIds.clear();
+      _failedParticipantIds.clear();
+    });
+
+    try {
+      await widget.state.live.leaveChannel();
+    } catch (_) {
+      // Old stream cleanup errors must never block switching to the next live.
+    }
+    if (!mounted || gen != _streamSwitchGeneration) return;
+
+    await _initLiveKit(switchGeneration: gen);
+    if (!mounted || gen != _streamSwitchGeneration) return;
+    setState(() => _isSwitchingStream = false);
+    unawaited(_refreshLiveQueue());
+  }
+
+  Widget _buildLiveSwitchPreview(
+    Map<String, dynamic> stream,
+    int delta,
+    double dragProgress,
+  ) {
+    final hostName = LiveStreamQueue.hostNameOf(stream);
+    final avatar = LiveStreamQueue.hostAvatarOf(stream);
+    final viewers = (stream['viewerCount'] as num?)?.toInt() ?? 0;
+    final topic =
+        (stream['title'] ?? stream['topic'] ?? 'Live Broadcast').toString();
+    final readyToSwitch = dragProgress >= 1.0;
+
+    return Container(
+      color: const Color(0xFF070A12),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (avatar.isNotEmpty)
+            Opacity(
+              opacity: 0.28,
+              child: ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                child: CachedNetworkImage(
+                  imageUrl: avatar,
+                  fit: BoxFit.cover,
+                  errorWidget: (_, __, ___) => const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 82,
+                    height: 82,
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: [Color(0xFFFF176B), Color(0xFF00E5FF)],
+                      ),
+                    ),
+                    child: CircleAvatar(
+                      backgroundColor: const Color(0xFF151C2F),
+                      backgroundImage: avatar.isNotEmpty
+                          ? CachedNetworkImageProvider(avatar)
+                          : null,
+                      child: avatar.isEmpty
+                          ? Text(
+                              hostName.isNotEmpty
+                                  ? hostName[0].toUpperCase()
+                                  : 'L',
+                              style: syne(sz: 24, w: FontWeight.w900, c: C.text),
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    hostName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: syne(sz: 20, w: FontWeight.w900, c: C.text),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    topic,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: dm(sz: 12, c: C.sub),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: readyToSwitch
+                          ? const Color(0xFF00E5FF).withValues(alpha: 0.2)
+                          : Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: readyToSwitch
+                            ? const Color(0xFF00E5FF)
+                            : Colors.white24,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          delta > 0
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          color: readyToSwitch
+                              ? const Color(0xFF00E5FF)
+                              : C.text,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          readyToSwitch
+                              ? 'Release to watch live ($viewers watching)'
+                              : (delta > 0 ? 'Next live' : 'Previous live'),
+                          style: dm(
+                            sz: 11,
+                            w: FontWeight.w700,
+                            c: readyToSwitch
+                                ? const Color(0xFF00E5FF)
+                                : C.text,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      resizeToAvoidBottomInset: false,
-      body: Stack(
-        children: [
-          // -- Video Layer (with filter, mirror, grid) --
-          _buildFilteredVideoView(),
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final swipeThreshold = screenHeight * 0.14;
+    final dragDelta = _verticalDragOffset < 0 ? 1 : -1;
+    final previewIndex = _verticalDragOffset.abs() > 2
+        ? LiveStreamQueue.adjacentIndex(_liveQueue, _liveQueueIndex, dragDelta)
+        : null;
+    final previewStream =
+        previewIndex != null ? _liveQueue[previewIndex] : null;
+    final dragProgress = swipeThreshold > 0
+        ? (_verticalDragOffset.abs() / swipeThreshold).clamp(0.0, 1.0)
+        : 0.0;
+
+    final liveStage = Stack(
+      children: [
+        // -- Video Layer (with filter, mirror, grid) --
+        _buildFilteredVideoView(),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: screenHeight * 0.42,
+          child: const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.transparent, Color(0xE6000000)],
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // -- Shield Verification Wall (403 Handler) --
+        if (_requiresVerification) _buildShieldVerificationCard(),
+
+        // -- Safety Enforcement Wall (Violations) --
+        if (_isEnforcementActive)
+          LiveEnforcementOverlay(
+            enforcementReason: _enforcementReason,
+            onClose: () => Navigator.pop(context),
+          ),
+
+        // -- Gifting Layer --
+        LiveGiftingOverlay(eventStream: _liveGiftEvents),
+
+        for (var i = 0; i < _reactionBursts.length; i++)
+          _buildReactionBurst(_reactionBursts[i], i),
+
+        // -- Glass Overlay Layer --
+        if (!_hostInGreenRoom) _buildCompactHUD(),
+
+        if (_showSwipeHint && !widget.isHost && !_isCoHosting && _liveQueue.length > 1)
           Positioned(
+            top: MediaQuery.paddingOf(context).top + 112,
             left: 0,
             right: 0,
-            bottom: 0,
-            height: MediaQuery.sizeOf(context).height * 0.42,
-            child: const IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xE6000000)],
+            child: IgnorePointer(
+              child: Center(
+                child: AnimatedOpacity(
+                  opacity: _showSwipeHint ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 300),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.58),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: const Color(0xFF00E5FF).withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.swap_vert_rounded,
+                          size: 14,
+                          color: Color(0xFF00E5FF),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Swipe up or down for more lives (${_liveQueueIndex + 1}/${_liveQueue.length})',
+                          style: dm(sz: 10, w: FontWeight.w700, c: C.text),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
 
-          // -- Shield Verification Wall (403 Handler) --
-          if (_requiresVerification) _buildShieldVerificationCard(),
+        if (widget.isHost && _hostInGreenRoom) _buildHostGreenRoom(),
 
-          // -- Safety Enforcement Wall (Violations) --
-          if (_isEnforcementActive)
-            LiveEnforcementOverlay(
-              enforcementReason: _enforcementReason,
-              onClose: () => Navigator.pop(context),
+        // -- Interaction Layer --
+        if (!_hostInGreenRoom) _buildInteractionUI(),
+      ],
+    );
+
+    if (widget.isHost) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
+        body: liveStage,
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      resizeToAvoidBottomInset: false,
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragStart: _onViewerVerticalDragStart,
+        onVerticalDragUpdate: _onViewerVerticalDragUpdate,
+        onVerticalDragEnd: _onViewerVerticalDragEnd,
+        onVerticalDragCancel: _onViewerVerticalDragCancel,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (previewStream != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: dragDelta > 0
+                    ? screenHeight + _verticalDragOffset
+                    : -screenHeight + _verticalDragOffset,
+                height: screenHeight,
+                child: _buildLiveSwitchPreview(
+                  previewStream,
+                  dragDelta,
+                  dragProgress,
+                ),
+              ),
+            AnimatedContainer(
+              duration: _isDraggingLive
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              transform: Matrix4.translationValues(0, _verticalDragOffset, 0),
+              child: liveStage,
             ),
-
-          // -- Gifting Layer --
-          LiveGiftingOverlay(eventStream: _liveGiftEvents),
-
-          for (var i = 0; i < _reactionBursts.length; i++)
-            _buildReactionBurst(_reactionBursts[i], i),
-
-          // -- Glass Overlay Layer --
-          if (!_hostInGreenRoom) _buildCompactHUD(),
-
-          if (widget.isHost && _hostInGreenRoom) _buildHostGreenRoom(),
-
-          // -- Interaction Layer --
-          if (!_hostInGreenRoom) _buildInteractionUI(),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -75,9 +75,14 @@ class _LiveHubScreenState extends State<LiveHubScreen> {
   }
 
   void _watchStream(Map<String, dynamic> stream) {
-    final channelName = stream['channelName']?.toString() ??
-        stream['id']?.toString() ??
-        '';
+    final channelName =
+        (stream['channelId'] ??
+                stream['channelName'] ??
+                stream['roomName'] ??
+                stream['id'] ??
+                '')
+            .toString()
+            .trim();
     if (channelName.isEmpty) return;
 
     Navigator.push(
@@ -94,6 +99,7 @@ class _LiveHubScreenState extends State<LiveHubScreen> {
           hostAvatar: (stream['avatar'] ??
                   (stream['metadata'] as Map?)?['avatar'])
               ?.toString(),
+          initialStreams: List<Map<String, dynamic>>.from(_activeStreams),
         ),
       ),
     ).then((_) {
