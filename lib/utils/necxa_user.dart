@@ -30,24 +30,25 @@ class NecxaUser {
 
     if (data is String) {
       final s = data.trim();
-      if (s.isNotEmpty && !_isGenericPlaceholder(s)) return s;
+      if (s.isNotEmpty && !isGenericOrIdentifier(s)) return s;
     }
 
     if (data is Profile) {
       final fn = data.fullName?.trim();
-      if (fn != null && fn.isNotEmpty && !_isGenericPlaceholder(fn)) {
+      if (fn != null && fn.isNotEmpty && !isGenericOrIdentifier(fn)) {
         return fn;
       }
       final an = data.artistName?.trim();
-      if (an != null && an.isNotEmpty && !_isGenericPlaceholder(an)) {
+      if (an != null && an.isNotEmpty && !isGenericOrIdentifier(an)) {
         return an;
       }
       final un = data.username.trim().replaceFirst('@', '');
-      if (un.isNotEmpty && !_isGenericPlaceholder(un)) {
+      if (un.isNotEmpty && !isGenericOrIdentifier(un)) {
         return un;
       }
       if (email != null && email.isNotEmpty) {
-        return email.split('@').first.trim();
+        final prefix = email.split('@').first.trim();
+        if (prefix.isNotEmpty && !isGenericOrIdentifier(prefix)) return prefix;
       }
       return fallback ?? _defaultFallback;
     }
@@ -63,11 +64,16 @@ class NecxaUser {
       map?['display_name'],
       map?['full_name'],
       map?['name'],
+      map?['guestName'],
+      map?['guest_name'],
+      map?['hostName'],
+      map?['host_name'],
       map?['vendor_name'],
       map?['creator_name'],
       map?['author_name'],
       map?['lister_name'],
       map?['user_name'],
+      map?['userName'],
       map?['username'],
       if (map?['username'] != null)
         map!['username'].toString().replaceFirst('@', ''),
@@ -79,12 +85,27 @@ class NecxaUser {
 
     for (final c in candidates) {
       final s = c?.toString().trim();
-      if (s != null && s.isNotEmpty && !_isGenericPlaceholder(s)) {
+      if (s != null && s.isNotEmpty && !isGenericOrIdentifier(s)) {
         return s;
       }
     }
 
     return fallback ?? _defaultFallback;
+  }
+
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  static final RegExp _syntheticGuestPattern = RegExp(
+    r'^guest_[0-9a-fA-F-]{16,}$',
+    caseSensitive: false,
+  );
+
+  /// Returns true if [s] looks like a raw UUID or synthetic LiveKit guest ID.
+  static bool looksLikeIdentifier(String s) {
+    final trimmed = s.trim();
+    return _uuidPattern.hasMatch(trimmed) ||
+        _syntheticGuestPattern.hasMatch(trimmed);
   }
 
   static bool _isGenericPlaceholder(String s) {
@@ -93,6 +114,7 @@ class NecxaUser {
         lower == 'member' ||
         lower == 'necxa user' ||
         lower == 'necxa member' ||
+        lower == 'necxa creator' ||
         lower == 'necxa node' ||
         lower == 'agent' ||
         lower == 'viewer' ||
@@ -102,10 +124,14 @@ class NecxaUser {
         lower == 'node';
   }
 
+  /// Returns true when [s] is a generic placeholder or raw user/guest ID.
+  static bool isGenericOrIdentifier(String s) =>
+      _isGenericPlaceholder(s) || looksLikeIdentifier(s);
+
   /// Like [name] but returns null instead of the fallback when no name found.
   static String? nameOrNull(dynamic profile, {String? email}) {
     final resolved = name(profile, email: email);
-    return _isGenericPlaceholder(resolved) ? null : resolved;
+    return isGenericOrIdentifier(resolved) ? null : resolved;
   }
 
   /// Returns just the first word (first name) of the resolved display name.

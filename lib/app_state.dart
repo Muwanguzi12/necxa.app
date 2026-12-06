@@ -666,13 +666,17 @@ class AppState extends ChangeNotifier {
   }
 
   String? get myDisplayName => _firstProfileValue([
-    myProfile?['full_name'],
     myProfile?['display_name'],
-    user?.userMetadata?['full_name'],
+    myProfile?['full_name'],
     user?.userMetadata?['display_name'],
+    user?.userMetadata?['full_name'],
     user?.userMetadata?['name'],
+    myUsername,
     user?.email?.split('@').first,
-  ]);
+  ].where((v) {
+    final s = v?.toString().trim() ?? '';
+    return s.isNotEmpty && !NecxaUser.isGenericOrIdentifier(s);
+  }));
 
   String? get myAvatarUrl => _firstProfileValue([
     myProfile?['avatar_url'],

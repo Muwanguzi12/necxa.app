@@ -131,16 +131,63 @@ function normalizedViewerHandle(value: unknown): string {
     .toLowerCase();
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SYNTHETIC_GUEST_REGEX = /^guest_[0-9a-f-]{16,}$/i;
+const GENERIC_LIVE_NAMES = new Set([
+  "viewer",
+  "creator",
+  "member",
+  "user",
+  "necxa user",
+  "necxa member",
+  "necxa creator",
+  "necxa node",
+  "agent",
+  "guest",
+  "unknown user",
+  "anonymous",
+  "node",
+]);
+
+function isNonDisplayLiveName(value: unknown): boolean {
+  const s = String(value ?? "").trim();
+  if (!s) return true;
+  return UUID_REGEX.test(s) || SYNTHETIC_GUEST_REGEX.test(s) ||
+    GENERIC_LIVE_NAMES.has(s.toLowerCase());
+}
+
+function resolveLiveDisplayName(...candidates: unknown[]): string {
+  const fallback = candidates.length > 0
+    ? String(candidates[candidates.length - 1] ?? "Necxa User").trim()
+    : "Necxa User";
+  for (let i = 0; i < candidates.length - 1; i++) {
+    const s = String(candidates[i] ?? "").trim();
+    if (s && !isNonDisplayLiveName(s)) return s;
+  }
+  if (fallback && !UUID_REGEX.test(fallback) && !SYNTHETIC_GUEST_REGEX.test(fallback)) {
+    return fallback;
+  }
+  return "Necxa User";
+}
+
 function viewerIdentity(
   metadata: Record<string, unknown>,
-  fallbackName: unknown = "Viewer",
+  fallbackName: unknown = "Necxa User",
   fallbackAvatar: unknown = "",
 ) {
   const username = String(metadata.username ?? "")
     .trim()
     .replace(/^@+/, "");
   return {
-    userName: String(metadata.name ?? fallbackName ?? "Viewer"),
+    userName: resolveLiveDisplayName(
+      metadata.name,
+      metadata.display_name,
+      metadata.full_name,
+      username,
+      fallbackName,
+      "Necxa User",
+    ),
     avatar: String(metadata.avatar ?? fallbackAvatar ?? ""),
     ...(username
       ? {
@@ -154,7 +201,7 @@ function viewerIdentity(
 async function verifiedViewerIdentity(
   userId: string,
   metadata: Record<string, unknown>,
-  fallbackName: unknown = "Viewer",
+  fallbackName: unknown = "Necxa User",
   fallbackAvatar: unknown = "",
 ) {
   const fallback = viewerIdentity(metadata, fallbackName, fallbackAvatar);
@@ -172,9 +219,17 @@ async function verifiedViewerIdentity(
   if (!data || typeof data !== "object") return fallback;
 
   const profile = data as Record<string, unknown>;
+  const bestName = resolveLiveDisplayName(
+    profile.full_name,
+    metadata.name,
+    profile.username,
+    metadata.username,
+    fallback.userName,
+    "Necxa User",
+  );
   return viewerIdentity(
     {
-      name: profile.full_name ?? fallback.userName,
+      name: bestName,
       username: profile.username ?? metadata.username,
       avatar: profile.avatar_url ?? fallback.avatar,
     },
@@ -596,7 +651,7 @@ async function liveSummary(
     { $set: { active: false, leftAt: new Date() } },
   );
 
-  const [stream, activeViewers] = await Promise.all([
+  const [stream, activeViewers, activeCohosts, activeGuestRequests] = await Promise.all([
     db.collection("streams").findOne(
       { channelId, status: "live" },
       {
@@ -637,7 +692,83 @@ async function liveSummary(
       .sort({ lastSeenAt: -1 })
       .limit(8)
       .toArray(),
+    viewers
+      .find(
+        {
+          channelId,
+          active: true,
+          role: "cohost",
+          lastSeenAt: { $gte: activeSince },
+        },
+        {
+          projection: {
+            _id: 0,
+            userId: 1,
+            userName: 1,
+            username: 1,
+            avatar: 1,
+            role: 1,
+          },
+        },
+      )
+      .limit(16)
+      .toArray(),
+    db.collection("stream_guest_requests")
+      .find(
+        {
+          channelId,
+          status: { $in: ["accepted", "active"] },
+        },
+        {
+          projection: {
+            _id: 0,
+            guestId: 1,
+            guestName: 1,
+            guestUsername: 1,
+            avatar: 1,
+            status: 1,
+          },
+        },
+      )
+      .limit(16)
+      .toArray(),
   ]);
+
+  const guestMap = new Map<string, Record<string, unknown>>();
+  for (const req of activeGuestRequests) {
+    const id = String(req.guestId ?? "").trim();
+    if (!id) continue;
+    guestMap.set(id, {
+      userId: id,
+      guestId: id,
+      userName: resolveLiveDisplayName(req.guestName, req.guestUsername, "Guest"),
+      guestName: resolveLiveDisplayName(req.guestName, req.guestUsername, "Guest"),
+      username: String(req.guestUsername ?? ""),
+      avatar: String(req.avatar ?? ""),
+      role: "cohost",
+    });
+  }
+  for (const cohost of activeCohosts) {
+    const id = String(cohost.userId ?? "").trim();
+    if (!id) continue;
+    const prev = guestMap.get(id) ?? {};
+    const resolvedName = resolveLiveDisplayName(
+      cohost.userName,
+      cohost.username,
+      prev.userName,
+      "Guest",
+    );
+    guestMap.set(id, {
+      ...prev,
+      userId: id,
+      guestId: id,
+      userName: resolvedName,
+      guestName: resolvedName,
+      username: String(cohost.username ?? prev.username ?? ""),
+      avatar: String(cohost.avatar ?? prev.avatar ?? ""),
+      role: "cohost",
+    });
+  }
 
   const viewerCount = await viewers.countDocuments({
     channelId,
@@ -671,6 +802,7 @@ async function liveSummary(
       ? stream.moderatorIds.map((id: unknown) => String(id))
       : [],
     viewers: activeViewers,
+    guests: Array.from(guestMap.values()),
   };
 }
 
@@ -678,12 +810,21 @@ async function buildLiveKitToken(
   roomName: string,
   identity: string,
   canPublish: boolean,
+  participantName?: string,
+  participantMetadata?: Record<string, unknown>,
 ): Promise<string> {
   if (!LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) {
     throw new Error("Missing LiveKit API configuration");
   }
+  const resolvedName = participantName && !isNonDisplayLiveName(participantName)
+    ? participantName.trim()
+    : undefined;
   const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity: identity || `guest_${crypto.randomUUID()}`,
+    ...(resolvedName ? { name: resolvedName } : {}),
+    ...(participantMetadata
+      ? { metadata: JSON.stringify(participantMetadata) }
+      : {}),
   });
   at.addGrant({
     roomJoin: true,
@@ -1608,7 +1749,13 @@ serve(async (req) => {
                 channelId,
                 hostId: liveStream.hostId,
                 guestId: userId,
-                guestName: String(metadata.name ?? activeViewer.userName ?? "Viewer"),
+                guestName: resolveLiveDisplayName(
+                  activeViewer.userName,
+                  metadata.name,
+                  activeViewer.username,
+                  metadata.username,
+                  "Guest",
+                ),
                 guestUsername: String(
                   activeViewer.username ?? metadata.username ?? "",
                 ),
@@ -1635,7 +1782,11 @@ serve(async (req) => {
             type: "cohost_request",
             data: {
               requestId,
-              name: request?.guestName ?? "Viewer",
+              name: resolveLiveDisplayName(
+                request?.guestName,
+                request?.guestUsername,
+                "Guest",
+              ),
               username: request?.guestUsername ?? "",
               avatar: request?.avatar ?? "",
               status: "pending",
@@ -1816,7 +1967,11 @@ serve(async (req) => {
                 channelId,
                 hostId: userId,
                 guestId: invitedViewer.userId,
-                guestName: String(invitedViewer.userName ?? "Viewer"),
+                guestName: resolveLiveDisplayName(
+                  invitedViewer.userName,
+                  invitedViewer.username,
+                  "Guest",
+                ),
                 guestUsername: String(invitedViewer.username ?? ""),
                 avatar: String(invitedViewer.avatar ?? ""),
                 direction: "host_invite",
@@ -2590,6 +2745,10 @@ serve(async (req) => {
               return json({ error: "This live stream has ended" }, 410);
             }
           }
+          const polledIdentity = viewerIdentity(metadata, "");
+          const pollHasValidName = Boolean(
+            polledIdentity.userName && !isNonDisplayLiveName(polledIdentity.userName),
+          );
           await db.collection("stream_viewers").updateOne(
             { channelId, userId },
             {
@@ -2598,12 +2757,20 @@ serve(async (req) => {
                 streamId: liveStream.streamId,
                 lastSeenAt: polledAt,
                 role: role === "publisher" ? "cohost" : (role === "host" ? "host" : "viewer"),
+                ...(pollHasValidName ? { userName: polledIdentity.userName } : {}),
+                ...(polledIdentity.username
+                  ? {
+                    username: polledIdentity.username,
+                    normalizedUsername: polledIdentity.normalizedUsername,
+                  }
+                  : {}),
+                ...(polledIdentity.avatar ? { avatar: polledIdentity.avatar } : {}),
               },
               $setOnInsert: {
                 joinedAt: polledAt,
                 channelId,
                 userId,
-                ...viewerIdentity(metadata),
+                ...(pollHasValidName ? {} : { userName: "Necxa User" }),
               },
               $unset: { leftAt: "" },
             },
@@ -2683,7 +2850,24 @@ serve(async (req) => {
           503,
         );
       }
-      const token = await buildLiveKitToken(channelId!, userId!, true);
+      const hostIdentity = await verifiedViewerIdentity(
+        userId!,
+        metadata,
+        String(metadata.hostName ?? metadata.name ?? "Necxa Creator"),
+        String(metadata.avatar ?? ""),
+      );
+      const token = await buildLiveKitToken(
+        channelId!,
+        userId!,
+        true,
+        hostIdentity.userName,
+        {
+          name: hostIdentity.userName,
+          username: hostIdentity.username ?? "",
+          avatar: hostIdentity.avatar,
+          role: "host",
+        },
+      );
       return json({
         token,
         url:          LIVEKIT_URL,
@@ -2703,7 +2887,21 @@ serve(async (req) => {
       }
       const canPublish = role === "publisher";
       const identity   = userId?.trim() || `guest_${crypto.randomUUID()}`;
-      const token      = await buildLiveKitToken(channelId!, identity, canPublish);
+      const joinIdentity = userId?.trim()
+        ? await verifiedViewerIdentity(userId.trim(), metadata, "Necxa User")
+        : viewerIdentity(metadata, "Guest");
+      const token      = await buildLiveKitToken(
+        channelId!,
+        identity,
+        canPublish,
+        joinIdentity.userName,
+        {
+          name: joinIdentity.userName,
+          username: joinIdentity.username ?? "",
+          avatar: joinIdentity.avatar,
+          role: canPublish ? "cohost" : "viewer",
+        },
+      );
       return json({
         token,
         url:          LIVEKIT_URL,

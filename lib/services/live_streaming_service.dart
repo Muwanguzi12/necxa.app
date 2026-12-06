@@ -8,6 +8,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../app_state.dart';
+import '../utils/necxa_user.dart';
 
 class _LiveBackendException implements Exception {
   final int statusCode;
@@ -111,9 +112,14 @@ class LiveStreamingService {
   bool get isCoHostPublishing => _currentRole == 'publisher';
   bool get isHostPrepared => _currentRole == 'prepared_host';
 
-  Map<String, dynamic> _identityMetadata({String fallbackName = 'Viewer'}) {
+  Map<String, dynamic> _identityMetadata({String fallbackName = 'Necxa User'}) {
+    final resolvedName = NecxaUser.name(
+      state.myProfile,
+      email: state.user?.email,
+      fallback: state.myDisplayName ?? fallbackName,
+    );
     return {
-      'name': state.myDisplayName ?? fallbackName,
+      'name': resolvedName,
       'username': state.myUsername ?? '',
       'avatar': state.myAvatarUrl ?? '',
     };
@@ -163,9 +169,7 @@ class LiveStreamingService {
     required String channelName,
     String? role,
   }) async {
-    final identity = _identityMetadata(
-      fallbackName: action == 'start' ? 'Necxa Creator' : 'Viewer',
-    );
+    final identity = _identityMetadata();
     final response = await _invokeLiveBackend({
       'action': action,
       'channelId': channelName,
@@ -174,7 +178,7 @@ class LiveStreamingService {
       if (role != null) 'role': role,
       'metadata': {
         ...identity,
-        'hostName': identity['name'],
+        if (action == 'start') 'hostName': identity['name'],
         if (action == 'start') 'title': 'Live Studio Session',
       },
       if (action == 'start')
@@ -1136,12 +1140,13 @@ class LiveStreamingService {
     String channelId,
     String reactionType,
   ) async {
+    final identity = _identityMetadata();
     final response = await _invokeLiveBackend({
       'action': 'send_reaction',
       'channelId': channelId,
       if (_activeStreamId != null) 'streamId': _activeStreamId,
       'userId': state.user?.id,
-      'userName': state.myDisplayName ?? 'Viewer',
+      'userName': identity['name'],
       'reactionType': reactionType,
       'clientRequestId': _newCommentRequestId('live_reaction'),
       'metadata': {'avatar': state.myAvatarUrl ?? ''},
@@ -1173,6 +1178,7 @@ class LiveStreamingService {
           'channelId': channelId,
           if (_activeStreamId != null) 'streamId': _activeStreamId,
           'role': _currentRole,
+          'metadata': _identityMetadata(),
           if (cursor != null) 'eventCursor': cursor,
         });
         final data = response is Map ? response['data'] : null;

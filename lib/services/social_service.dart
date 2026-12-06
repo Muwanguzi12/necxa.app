@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../app_state.dart';
+import '../utils/necxa_user.dart';
 import 'local_db_service.dart';
 
 // ── Necxa Social Service — Lazy Sync Architecture ────────────────────────────
@@ -1520,8 +1521,8 @@ class SocialService {
 
       if (res != null) {
         final normalized = Map<String, dynamic>.from(res);
-        normalized['display_name'] = res['full_name'];
-        normalized['photo_url'] = res['avatar_url'];
+        normalized['display_name'] = NecxaUser.name(res);
+        normalized['photo_url'] = res['avatar_url'] ?? res['photo_url'];
         normalized['is_verified'] =
             res['trust_score_tier'] == 'titan_trust' ||
             res['trust_score_tier'] == 'verified';

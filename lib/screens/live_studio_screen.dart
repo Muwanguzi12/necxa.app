@@ -163,6 +163,9 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   bool _isSwitchingMode = false;
   String? _selectedMusicTrack;
   final Set<String> _moderatorGuestIds = <String>{};
+  final Map<String, Map<String, dynamic>> _participantProfiles = {};
+  final Set<String> _fetchingParticipantIds = <String>{};
+  final Set<String> _failedParticipantIds = <String>{};
   final List<Map<String, dynamic>> _reactionBursts = [];
 
   // -- Smart Live Verification State --------------------------------------
@@ -319,12 +322,16 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     final guestId = event['userId']?.toString();
     if (type == 'cohost_request' && widget.isHost) {
       if (guestId == null || guestId.isEmpty) return;
+      final resolvedName = NecxaUser.name(data, fallback: 'Guest');
+      if (resolvedName == 'Guest' && _isUserId(guestId)) {
+        _ensureParticipantProfileLoaded(guestId);
+      }
       widget.state.upsertLiveGuestRequest(_channelName, {
         'id': data['requestId']?.toString() ?? eventKey,
         'guestId': guestId,
         'userId': guestId,
-        'guestName': data['name'] ?? 'Viewer',
-        'name': data['name'] ?? 'Viewer',
+        'guestName': resolvedName,
+        'name': resolvedName,
         'avatar': data['avatar'] ?? '',
         'status': 'pending',
         'direction': 'viewer_request',
@@ -420,6 +427,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     _coHostTransitioning = true;
     try {
       await widget.state.live.switchRoleToBroadcaster();
+      _attachRoomListener();
       if (!mounted) return;
       setState(() {
         _isCoHosting = true;
@@ -551,6 +559,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   Future<void> _returnToAudienceAfterRemoval() async {
     try {
       await widget.state.live.switchRoleToAudience();
+      _attachRoomListener();
       if (!mounted) return;
       setState(() {
         _isCoHosting = false;
@@ -768,7 +777,11 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     if (text.isEmpty) return;
 
     _commentController.clear();
-    final myName = widget.state.myDisplayName ?? 'Viewer';
+    final myName = NecxaUser.name(
+      widget.state.myProfile,
+      email: widget.state.user?.email,
+      fallback: widget.state.myDisplayName ?? 'Necxa User',
+    );
     try {
       await widget.state.live.sendLiveComment(_channelName, myName, text);
       await _reloadCachedLiveComments();
@@ -802,22 +815,25 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   String _commentOwnerName(Map<String, dynamic> comment) {
     final userId = comment['userId']?.toString();
     if (userId != null && userId == widget.state.user?.id) {
-      return widget.state.myDisplayName ??
-          comment['userName']?.toString().trim() ??
-          comment['user']?.toString().trim() ??
-          'Necxa User';
+      return NecxaUser.name(
+        widget.state.myProfile,
+        email: widget.state.user?.email,
+        fallback: _usableNameFromMap(comment) ?? 'Necxa User',
+      );
     }
     if (userId != null && userId == _hostUserId) return _hostDisplayName;
-    final presenceName =
-        _commentOwnerPresence(comment)?['userName']?.toString().trim() ?? '';
-    if (presenceName.isNotEmpty &&
-        presenceName != 'Viewer' &&
-        presenceName != 'User') {
-      return presenceName;
+    if (userId != null) {
+      final cachedName = _usableNameFromMap(_participantProfiles[userId]);
+      if (cachedName != null) return cachedName;
     }
-    final storedName =
-        (comment['userName'] ?? comment['user'])?.toString().trim() ?? '';
-    return storedName.isEmpty ? 'Necxa User' : storedName;
+    final presenceName = _usableNameFromMap(_commentOwnerPresence(comment));
+    if (presenceName != null) return presenceName;
+    final storedName = _usableNameFromMap(comment);
+    if (storedName != null) return storedName;
+    if (userId != null && _isUserId(userId)) {
+      _ensureParticipantProfileLoaded(userId);
+    }
+    return 'Necxa User';
   }
 
   String _commentOwnerAvatar(Map<String, dynamic> comment) {
@@ -1020,8 +1036,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
       _automaticAuthRetries = 0;
 
       // Setup room event listeners to trigger UI updates
-      liveService.room?.removeListener(_onRoomDidUpdate);
-      liveService.room?.addListener(_onRoomDidUpdate);
+      _attachRoomListener();
 
       // Once confirmed live as host, start silent periodic face pulse.
       if (widget.isHost && !_hostInGreenRoom) _startSilentFacePulse();
@@ -1104,7 +1119,15 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     return getUserFriendlyError(error);
   }
 
+  void _attachRoomListener() {
+    final room = widget.state.live.room;
+    room?.removeListener(_onRoomDidUpdate);
+    room?.addListener(_onRoomDidUpdate);
+    _prewarmParticipantProfiles();
+  }
+
   void _onRoomDidUpdate() {
+    _prewarmParticipantProfiles();
     if (mounted) {
       setState(() {});
     }
@@ -5186,6 +5209,144 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   bool get _canModerateLive =>
       widget.isHost || _moderatorGuestIds.contains(widget.state.user?.id);
 
+  bool _isUsableDisplayName(String? value) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return false;
+    if (_isUserId(trimmed)) return false;
+    if (NecxaUser.isGenericOrIdentifier(trimmed)) return false;
+    return true;
+  }
+
+  String? _usableNameFromMap(Map<dynamic, dynamic>? map) {
+    if (map == null || map.isEmpty) return null;
+    final resolved = NecxaUser.nameOrNull(map);
+    if (_isUsableDisplayName(resolved)) return resolved!.trim();
+    return null;
+  }
+
+  void _ensureParticipantProfileLoaded(String userId) {
+    if (!_isUserId(userId)) return;
+    if (_participantProfiles.containsKey(userId) ||
+        _fetchingParticipantIds.contains(userId) ||
+        _failedParticipantIds.contains(userId)) {
+      return;
+    }
+    _fetchingParticipantIds.add(userId);
+    unawaited(() async {
+      try {
+        final profile = await widget.state.social.getProfile(userId);
+        if (!mounted) return;
+        if (profile != null && profile.isNotEmpty) {
+          setState(() {
+            _participantProfiles[userId] = profile;
+          });
+        } else {
+          _failedParticipantIds.add(userId);
+        }
+      } catch (e) {
+        _failedParticipantIds.add(userId);
+        debugPrint('Necxa Live: Profile lookup failed for $userId: $e');
+      } finally {
+        _fetchingParticipantIds.remove(userId);
+      }
+    }());
+  }
+
+  void _prewarmParticipantProfiles() {
+    final room = widget.state.live.room;
+    if (room == null) return;
+    for (final participant in room.remoteParticipants.values) {
+      if (participant.videoTrackPublications.isEmpty) continue;
+      _resolveParticipantDisplayName(participant);
+    }
+  }
+
+  String _resolveParticipantDisplayName(
+    Participant participant, {
+    bool isHostTile = false,
+  }) {
+    final identity = participant.identity.trim();
+    if (isHostTile || (identity.isNotEmpty && identity == _hostUserId)) {
+      if (_isUsableDisplayName(_hostDisplayName)) return _hostDisplayName;
+    }
+
+    if (participant is LocalParticipant ||
+        (identity.isNotEmpty && identity == widget.state.user?.id)) {
+      final localName = NecxaUser.name(
+        widget.state.myProfile,
+        email: widget.state.user?.email,
+        fallback: widget.state.myDisplayName ?? '',
+      );
+      if (_isUsableDisplayName(localName)) return localName;
+    }
+
+    if (_isUsableDisplayName(participant.name)) {
+      return participant.name.trim();
+    }
+
+    final rawMeta = participant.metadata?.trim();
+    if (rawMeta != null && rawMeta.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawMeta);
+        if (decoded is Map) {
+          final metaName = _usableNameFromMap(decoded);
+          if (metaName != null) return metaName;
+        }
+      } catch (_) {
+        if (_isUsableDisplayName(rawMeta)) return rawMeta;
+      }
+    }
+
+    if (identity.isNotEmpty) {
+      final cachedProfileName = _usableNameFromMap(
+        _participantProfiles[identity],
+      );
+      if (cachedProfileName != null) return cachedProfileName;
+
+      for (final req in widget.state.liveGuestRequests) {
+        final reqId = (req['guestId'] ?? req['userId'])?.toString().trim();
+        if (reqId == identity) {
+          final reqName = _usableNameFromMap(req);
+          if (reqName != null) return reqName;
+        }
+      }
+
+      final summaryGuests = _liveSummary['guests'];
+      if (summaryGuests is List) {
+        for (final entry in summaryGuests.whereType<Map>()) {
+          final entryId =
+              (entry['userId'] ?? entry['guestId'])?.toString().trim();
+          if (entryId == identity) {
+            final guestName = _usableNameFromMap(entry);
+            if (guestName != null) return guestName;
+          }
+        }
+      }
+
+      for (final viewer in _activeViewers) {
+        final viewerId =
+            (viewer['userId'] ?? viewer['guestId'])?.toString().trim();
+        if (viewerId == identity) {
+          final viewerName = _usableNameFromMap(viewer);
+          if (viewerName != null) return viewerName;
+        }
+      }
+
+      for (final comment in _liveComments) {
+        if (comment['userId']?.toString().trim() == identity) {
+          final commentName = _usableNameFromMap(comment);
+          if (commentName != null) return commentName;
+        }
+      }
+
+      _ensureParticipantProfileLoaded(identity);
+    }
+
+    if (isHostTile) return 'Host';
+    if (participant is LocalParticipant) return 'You';
+    return 'Guest';
+  }
+
   Future<void> _toggleGuestFollow(String guestId, String displayName) async {
     if (!_isUserId(guestId) || guestId == widget.state.user?.id) return;
     final updated = await widget.state.toggleFollow(guestId);
@@ -5210,9 +5371,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   Future<void> _showGuestActions(Participant participant) async {
     final guestId = participant.identity;
     if (guestId.isEmpty || guestId == _hostUserId) return;
-    final displayName = participant.name.trim().isNotEmpty
-        ? participant.name.trim()
-        : guestId;
+    final displayName = _resolveParticipantDisplayName(participant);
     final canFollow = guestId != widget.state.user?.id && _isUserId(guestId);
     final isModerator = _moderatorGuestIds.contains(guestId);
 
@@ -5366,9 +5525,10 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   }) {
     final videoPublication = participant.videoTrackPublications.firstOrNull;
     final videoTrack = videoPublication?.track;
-    final displayName = participant.name.trim().isNotEmpty
-        ? participant.name.trim()
-        : participant.identity;
+    final displayName = _resolveParticipantDisplayName(
+      participant,
+      isHostTile: isHostTile,
+    );
     final audioPublications = participant.audioTrackPublications;
     final isMuted =
         audioPublications.isEmpty ||
@@ -5639,10 +5799,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                         Divider(height: 1, color: C.dim),
                     itemBuilder: (_, index) {
                       final viewer = viewers[index];
-                      final rawName = viewer['userName']?.toString().trim();
-                      final name = rawName == null || rawName.isEmpty
-                          ? 'Viewer'
-                          : rawName;
+                      final name = NecxaUser.name(viewer, fallback: 'Guest');
                       final username = viewer['username']?.toString().trim();
                       final avatar = viewer['avatar']?.toString().trim() ?? '';
                       return ListTile(
@@ -7066,7 +7223,11 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
               contextType: 'live_stream',
               contextId: _channelName,
               contextNote: 'Live gift for $giftReceiverName: ${gift.name}',
-              senderName: widget.state.myDisplayName ?? 'Viewer',
+              senderName: NecxaUser.name(
+                widget.state.myProfile,
+                email: widget.state.user?.email,
+                fallback: widget.state.myDisplayName ?? 'Necxa User',
+              ),
               senderAvatar: widget.state.myAvatarUrl,
               currentBalance: widget.state.coinBalance,
             );
@@ -7273,6 +7434,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
         try {
           await widget.state.live.leaveCoHosting(_channelName);
           await widget.state.live.switchRoleToAudience();
+          _attachRoomListener();
           setState(() {
             _isCoHosting = false;
             _isRequestPending = false;
@@ -7301,8 +7463,13 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
       }
 
       try {
+        final myName = NecxaUser.name(
+          widget.state.myProfile,
+          email: widget.state.user?.email,
+          fallback: widget.state.myDisplayName ?? 'Necxa User',
+        );
         await widget.state.live.sendCoHostRequest(_channelName, userId, {
-          'name': widget.state.myDisplayName ?? 'Viewer',
+          'name': myName,
           'username': widget.state.myUsername ?? '',
           'avatar': widget.state.myAvatarUrl ?? '',
         });
@@ -7398,8 +7565,14 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                         final guestId = (req['guestId'] ?? req['userId'])
                             .toString();
                         final guestName =
-                            (req['guestName'] ?? req['name'] ?? 'Viewer')
-                                .toString();
+                            _usableNameFromMap(req) ??
+                            _usableNameFromMap(_participantProfiles[guestId]) ??
+                            () {
+                              if (_isUserId(guestId)) {
+                                _ensureParticipantProfileLoaded(guestId);
+                              }
+                              return 'Guest';
+                            }();
                         final status = req['status']?.toString() ?? 'pending';
                         return Container(
                           margin: const EdgeInsets.only(bottom: 12),
