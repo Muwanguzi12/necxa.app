@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ main, fix/listing-wizard-liveness ]
+    branches: [ main, fix/listing-wizard-liveness, upload-review ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
