@@ -47,7 +47,7 @@ class LocalDbService {
     return isProperty || _propertyCategories.contains(category);
   }
 
-  static const int _dbVersion = 20;
+  static const int _dbVersion = 21;
 
   static String? _extractUrl(dynamic value) {
     if (value == null) return null;
@@ -245,6 +245,25 @@ class LocalDbService {
             );
           } catch (_) {}
         }
+        if (oldVersion < 21) {
+          for (final statement in [
+            'ALTER TABLE social_profiles ADD COLUMN username TEXT',
+            'ALTER TABLE social_profiles ADD COLUMN bio TEXT',
+            'ALTER TABLE social_profiles ADD COLUMN trust_score_tier TEXT',
+            'ALTER TABLE social_profiles ADD COLUMN ai_verified INTEGER DEFAULT 0',
+            'ALTER TABLE social_profiles ADD COLUMN district TEXT',
+            'ALTER TABLE social_profiles ADD COLUMN followers_count INTEGER DEFAULT 0',
+            'ALTER TABLE social_profiles ADD COLUMN following_count INTEGER DEFAULT 0',
+            'ALTER TABLE social_profiles ADD COLUMN likes_count INTEGER DEFAULT 0',
+            'ALTER TABLE social_profiles ADD COLUMN posts_count INTEGER DEFAULT 0',
+            'ALTER TABLE social_profiles ADD COLUMN reputation REAL DEFAULT 5.0',
+            'ALTER TABLE social_profiles ADD COLUMN created_at TEXT',
+          ]) {
+            try {
+              await db.execute(statement);
+            } catch (_) {}
+          }
+        }
         await _createOrMigrateV5(db, isUpgrade: true);
       },
       onCreate: (db, version) async {
@@ -348,14 +367,25 @@ class LocalDbService {
       } catch (_) {}
     }
 
-    // ── 4. Social Profiles (lightweight identity cache) ─────────────────────
+    // ── 4. Social Profiles (profile & identity cache) ─────────────────────
     await db.execute('''
       CREATE TABLE IF NOT EXISTS social_profiles (
         id TEXT PRIMARY KEY,
+        username TEXT,
         display_name TEXT,
         photo_url TEXT,
+        bio TEXT,
         trust_score INTEGER DEFAULT 50,
+        trust_score_tier TEXT,
         is_verified INTEGER DEFAULT 0,
+        ai_verified INTEGER DEFAULT 0,
+        district TEXT,
+        followers_count INTEGER DEFAULT 0,
+        following_count INTEGER DEFAULT 0,
+        likes_count INTEGER DEFAULT 0,
+        posts_count INTEGER DEFAULT 0,
+        reputation REAL DEFAULT 5.0,
+        created_at TEXT,
         cached_at TEXT
       )
     ''');
@@ -687,20 +717,38 @@ class LocalDbService {
         'created_at': post['created_at'],
       }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-      // Also keep social_profiles warm for profile-screen lookups
-      if (profile != null) {
-        batch.insert('social_profiles', {
-          'id': post['author_id'] ?? post['user_id'],
-          'display_name': authorName,
-          'photo_url': authorAvatar,
-          'trust_score': profile['trust_score'] ?? 50,
-          'is_verified':
-              (profile['trust_score_tier'] == 'titan_trust' ||
-                  profile['trust_score_tier'] == 'verified')
-              ? 1
-              : 0,
-          'cached_at': DateTime.now().toIso8601String(),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      // Also keep social_profiles warm for profile-screen lookups without
+      // overwriting synced bio or engagement counts.
+      final authorId = (post['author_id'] ?? post['user_id'])?.toString();
+      if (profile != null && authorId != null && authorId.isNotEmpty) {
+        final isVerified =
+            (profile['trust_score_tier'] == 'titan_trust' ||
+                profile['trust_score_tier'] == 'verified')
+            ? 1
+            : 0;
+        batch.rawInsert(
+          '''
+          INSERT INTO social_profiles (
+            id, display_name, photo_url, trust_score, trust_score_tier, is_verified, cached_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            display_name = COALESCE(NULLIF(excluded.display_name, ''), social_profiles.display_name),
+            photo_url = COALESCE(NULLIF(excluded.photo_url, ''), social_profiles.photo_url),
+            trust_score = COALESCE(excluded.trust_score, social_profiles.trust_score),
+            trust_score_tier = COALESCE(excluded.trust_score_tier, social_profiles.trust_score_tier),
+            is_verified = excluded.is_verified,
+            cached_at = excluded.cached_at
+          ''',
+          [
+            authorId,
+            authorName,
+            authorAvatar,
+            profile['trust_score'] ?? 50,
+            profile['trust_score_tier']?.toString(),
+            isVerified,
+            DateTime.now().toIso8601String(),
+          ],
+        );
       }
     }
     await batch.commit(noResult: true);
@@ -972,15 +1020,59 @@ class LocalDbService {
 
   Future<void> upsertProfile(Map<String, dynamic> profile) async {
     final db = await database;
-    await db.insert('social_profiles', {
-      'id': profile['id'],
-      'display_name': profile['full_name'] ?? profile['display_name'],
-      'photo_url': profile['avatar_url'] ?? profile['photo_url'],
-      'trust_score': profile['trust_score'] ?? 50,
-      'is_verified':
-          (profile['verified'] == true || profile['is_verified'] == 1) ? 1 : 0,
-      'cached_at': DateTime.now().toIso8601String(),
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    final id = profile['id']?.toString();
+    if (id == null || id.isEmpty) return;
+    final displayName = profile['full_name'] ?? profile['display_name'];
+    final photoUrl = profile['avatar_url'] ?? profile['photo_url'];
+    final isVerified =
+        (profile['verified'] == true || profile['is_verified'] == 1) ? 1 : 0;
+    await db.rawInsert(
+      '''
+      INSERT INTO social_profiles (
+        id, display_name, photo_url, trust_score, is_verified, cached_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        display_name = COALESCE(NULLIF(excluded.display_name, ''), social_profiles.display_name),
+        photo_url = COALESCE(NULLIF(excluded.photo_url, ''), social_profiles.photo_url),
+        trust_score = COALESCE(excluded.trust_score, social_profiles.trust_score),
+        is_verified = excluded.is_verified,
+        cached_at = excluded.cached_at
+      ''',
+      [
+        id,
+        displayName,
+        photoUrl,
+        profile['trust_score'] ?? 50,
+        isVerified,
+        DateTime.now().toIso8601String(),
+      ],
+    );
+  }
+
+  Future<void> saveFullSocialProfile(Map<String, dynamic> profile) async {
+    final db = await database;
+    final row = Map<String, dynamic>.from(profile);
+    row['cached_at'] ??= DateTime.now().toIso8601String();
+    await db.insert(
+      'social_profiles',
+      row,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> updateCachedProfileBio(String userId, String bio) async {
+    if (userId.isEmpty) return;
+    final db = await database;
+    await db.rawInsert(
+      '''
+      INSERT INTO social_profiles (id, bio, cached_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        bio = excluded.bio,
+        cached_at = excluded.cached_at
+      ''',
+      [userId, bio, DateTime.now().toIso8601String()],
+    );
   }
 
   // ─── Chat Rooms ───────────────────────────────────────────────────────────

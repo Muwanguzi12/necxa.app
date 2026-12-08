@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../data.dart';
 import '../models/music_models.dart';
 import 'community/gift_container.dart';
+import 'dart:async';
 import 'dart:ui';
 import 'dart:math' as math;
 
@@ -40,6 +41,9 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
   int? _localFollowerDelta;
   bool? _isLocallyFollowing;
   bool _isTogglingFollow = false;
+  String _loadedTargetId = '';
+  Future<Profile?>? _profileFuture;
+  Profile? _lastSyncedProfile;
 
   String get _effectiveTargetId {
     final tid = widget.state.targetProfileId?.trim();
@@ -55,7 +59,46 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    widget.state.addListener(_onAppStateChanged);
+    _initTargetProfile();
     _checkVendorStatus();
+  }
+
+  void _initTargetProfile() {
+    final targetId = _effectiveTargetId;
+    _loadedTargetId = targetId;
+    if (targetId.isEmpty) {
+      _profileFuture = null;
+      _lastSyncedProfile = null;
+      return;
+    }
+    _lastSyncedProfile = widget.state.syncedProfiles[targetId];
+    _profileFuture = widget.state.getProfile(targetId);
+    unawaited(widget.state.syncProfile(targetId));
+  }
+
+  void _onAppStateChanged() {
+    if (!mounted) return;
+    final targetId = _effectiveTargetId;
+    if (targetId != _loadedTargetId) {
+      setState(() {
+        _localFollowerDelta = null;
+        _isLocallyFollowing = null;
+        _initTargetProfile();
+      });
+      _checkVendorStatus();
+      return;
+    }
+    final latest = widget.state.syncedProfiles[targetId];
+    if (latest != null && !identical(latest, _lastSyncedProfile)) {
+      setState(() {
+        _lastSyncedProfile = latest;
+        _localFollowerDelta = null;
+        _isLocallyFollowing = null;
+      });
+    } else if (targetId == widget.state.user?.id) {
+      setState(() {});
+    }
   }
 
   void _checkVendorStatus() async {
@@ -92,6 +135,7 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
 
   @override
   void dispose() {
+    widget.state.removeListener(_onAppStateChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -217,16 +261,19 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
         ),
       );
     }
+    final syncedProfile = widget.state.syncedProfiles[targetId];
     return FutureBuilder<Profile?>(
-      future: widget.state.getProfile(targetId),
+      future: syncedProfile != null ? null : _profileFuture,
+      initialData: syncedProfile,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        final profile = syncedProfile ?? snapshot.data;
+        if (profile == null &&
+            snapshot.connectionState == ConnectionState.waiting) {
           return Scaffold(
             backgroundColor: C.bg,
             body: Center(child: CircularProgressIndicator(color: C.brand)),
           );
         }
-        final profile = snapshot.data;
         if (profile == null) {
           return Scaffold(
             backgroundColor: C.bg,
@@ -276,7 +323,7 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
           body: NestedScrollView(
             headerSliverBuilder: (context, innerBoxIsScrolled) => [
               SliverToBoxAdapter(
-                child: _ProfileHeader(
+                child: PublicProfileHeader(
                   profile: profile,
                   state: widget.state,
                   isFollowing: isFollowing,
@@ -636,7 +683,7 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
 
 // ── Profile Header (all top content above tabs) ───────────────────────────────
 
-class _ProfileHeader extends StatelessWidget {
+class PublicProfileHeader extends StatelessWidget {
   final Profile profile;
   final AppState state;
   final bool isFollowing;
@@ -650,7 +697,8 @@ class _ProfileHeader extends StatelessWidget {
   final VoidCallback onGift;
   final VoidCallback onEdit;
 
-  const _ProfileHeader({
+  const PublicProfileHeader({
+    super.key,
     required this.profile,
     required this.state,
     required this.isFollowing,
@@ -668,9 +716,12 @@ class _ProfileHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final displayName = resolvePublicProfileName(profile, state);
-    final hasBio = profile.bio != null && profile.bio!.trim().isNotEmpty;
+    final rawBio = isMe && state.myProfile != null && state.myProfile!.containsKey('bio')
+        ? state.myProfile!['bio']?.toString().trim()
+        : profile.bio?.trim();
+    final hasBio = rawBio != null && rawBio.isNotEmpty;
     final bioText = hasBio
-        ? profile.bio!
+        ? rawBio
         : 'Welcome to my profile! Feel free to connect, message, and explore my listings and posts.';
     final reputationScore = (profile.reputation > 0)
         ? profile.reputation.toStringAsFixed(1)
@@ -803,14 +854,6 @@ class _ProfileHeader extends StatelessWidget {
                       ),
                     ),
                   ],
-                ),
-
-                const SizedBox(height: 12),
-
-                // ── Bio text (Full width, italic) ──────────────────────
-                Text(
-                  bioText,
-                  style: dm(sz: 12.5, fs: FontStyle.italic, c: C.text.withValues(alpha: .75), h: 1.45),
                 ),
 
                 const SizedBox(height: 16),
@@ -1003,8 +1046,15 @@ class _ProfileHeader extends StatelessWidget {
                               child: const Icon(Icons.info_outline_rounded, color: Color(0xFF00E5FF), size: 16),
                             ),
                             const SizedBox(width: 10),
-                            Text('ABOUT PROFILE', style: syne(sz: 13, w: FontWeight.w900, ls: 1)),
-                            const Spacer(),
+                            Expanded(
+                              child: Text(
+                                'ABOUT PROFILE',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: syne(sz: 13, w: FontWeight.w900, ls: 1),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             GestureDetector(
                               onTap: () => _showProfileDetailsSheet(context, profile, bioText, reputationScore),
                               child: Container(

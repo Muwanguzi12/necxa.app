@@ -1494,6 +1494,56 @@ class SocialService {
     }
   }
 
+  void invalidateProfileCache(String userId) {
+    _profileCache.remove(userId);
+  }
+
+  /// Queries MongoDB-backed engagement totals via clever-processor in chunks of 12
+  /// and returns the real total likes across all provided entities, or null on failure.
+  Future<int?> fetchTotalLikesForEntities(
+    List<Map<String, String>> entities,
+  ) async {
+    if (entities.isEmpty) return 0;
+    if (!await _isOnline()) return null;
+
+    int totalLikes = 0;
+    try {
+      for (var i = 0; i < entities.length; i += 12) {
+        final chunk = entities.sublist(
+          i,
+          i + 12 > entities.length ? entities.length : i + 12,
+        );
+        final response = await client.functions.invoke(
+          'clever-processor',
+          body: {
+            'action': 'fetch-engagement',
+            'payload': {'entities': chunk},
+          },
+        );
+        final responseData = response.data;
+        if (response.status < 200 ||
+            response.status >= 300 ||
+            responseData is! Map ||
+            responseData['success'] != true) {
+          return null;
+        }
+        final rows = responseData['data'];
+        if (rows is List) {
+          for (final raw in rows.whereType<Map>()) {
+            final likes = raw['likes_count'];
+            if (likes is num) {
+              totalLikes += likes.toInt().clamp(0, 999999999);
+            }
+          }
+        }
+      }
+      return totalLikes;
+    } catch (e) {
+      debugPrint('Total likes sync deferred: $e');
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>?> getProfile(String userId) async {
     if (_profileCache.containsKey(userId)) return _profileCache[userId];
 
@@ -1502,10 +1552,24 @@ class SocialService {
     final cached = await localDb.getProfile(userId);
     if (cached != null) {
       final normalized = {
+        'id': cached['id'] ?? userId,
+        'username': cached['username'],
         'display_name': cached['display_name'],
+        'full_name': cached['display_name'],
         'photo_url': cached['photo_url'],
+        'avatar_url': cached['photo_url'],
+        'bio': cached['bio'],
         'is_verified': cached['is_verified'] == 1,
+        'ai_verified': cached['ai_verified'] == 1,
         'trust_score': cached['trust_score'],
+        'trust_score_tier': cached['trust_score_tier'],
+        'district': cached['district'],
+        'followers_count': cached['followers_count'] ?? 0,
+        'following_count': cached['following_count'] ?? 0,
+        'likes_count': cached['likes_count'] ?? 0,
+        'posts_count': cached['posts_count'] ?? 0,
+        'reputation': cached['reputation'],
+        'created_at': cached['created_at'],
       };
       _profileCache[userId] = normalized;
       return normalized;

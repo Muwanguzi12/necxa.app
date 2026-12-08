@@ -43,7 +43,6 @@ import 'services/finance_deposit_service.dart';
 import 'services/finance_withdrawal_service.dart';
 import 'services/finance_coin_purchase_service.dart';
 import 'package:audio_waveforms/audio_waveforms.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'services/contact_discovery_service.dart';
@@ -757,6 +756,7 @@ class AppState extends ChangeNotifier {
       if (financeSnapshot != null) 'finance': financeSnapshot,
     };
     notify();
+    unawaited(syncProfile(user!.id));
   }
 
   Future<void> updateAvatar() async {
@@ -805,22 +805,38 @@ class AppState extends ChangeNotifier {
       debugPrint('Error updating bio in Supabase: $e');
       success = false;
     }
-    // 2. Update in-memory profile
-    if (myProfile != null) {
-      myProfile!['bio'] = trimmed;
+    // 2. Update in-memory profile and synced profile cache
+    myProfile = {...?myProfile, 'bio': trimmed};
+    social.invalidateProfileCache(user!.id);
+    final existingSynced = syncedProfiles[user!.id];
+    if (existingSynced != null) {
+      syncedProfiles[user!.id] = Profile(
+        id: existingSynced.id,
+        username: existingSynced.username,
+        fullName: existingSynced.fullName,
+        avatarUrl: existingSynced.avatarUrl,
+        bio: trimmed,
+        verified: existingSynced.verified,
+        aiVerified: existingSynced.aiVerified,
+        createdAt: existingSynced.createdAt,
+        followersCount: existingSynced.followersCount,
+        followingCount: existingSynced.followingCount,
+        likesCount: existingSynced.likesCount,
+        postsCount: existingSynced.postsCount,
+        trustScore: existingSynced.trustScore,
+        trustScoreTier: existingSynced.trustScoreTier,
+        district: existingSynced.district,
+        reputation: existingSynced.reputation,
+        isArtist: existingSynced.isArtist,
+        artistName: existingSynced.artistName,
+        artistGenre: existingSynced.artistGenre,
+        artistDistributorLink: existingSynced.artistDistributorLink,
+      );
     }
-    // 3. Update local SQLite cache
-    final localDb = LocalDbService();
-    await localDb.database
-        .then(
-          (db) => db.update(
-            'social_profiles',
-            {'bio': trimmed},
-            where: 'id = ?',
-            whereArgs: [user!.id],
-          ),
-        )
-        .catchError((_) => 0);
+    // 3. Persist bio in local SQLite cache (upserts even if row wasn't cached yet)
+    try {
+      await LocalDbService().updateCachedProfileBio(user!.id, trimmed);
+    } catch (_) {}
     notify();
     return success;
   }
@@ -1973,6 +1989,8 @@ class AppState extends ChangeNotifier {
       friends.remove(id);
     }
     notify();
+    unawaited(syncProfile(id));
+    if (user != null) unawaited(syncProfile(user!.id));
     return true;
   }
 
@@ -2526,6 +2544,8 @@ class AppState extends ChangeNotifier {
     await localDb.clearAllOnLogout();
     // Reset all user-specific state
     myProfile = null;
+    syncedProfiles.clear();
+    _profileSyncInFlight.clear();
     myTransportOrders = [];
     myDriverOrders = [];
     currentDriverProfile = null;
@@ -2544,6 +2564,9 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  final Map<String, Profile> syncedProfiles = {};
+  final Set<String> _profileSyncInFlight = {};
+
   Future<Profile?> getProfile(String id) async {
     if (id.isEmpty) {
       if (user != null) {
@@ -2551,6 +2574,11 @@ class AppState extends ChangeNotifier {
       } else {
         return null;
       }
+    }
+    final inMemory = syncedProfiles[id];
+    if (inMemory != null) {
+      _backgroundSyncProfile(id);
+      return inMemory;
     }
     final localDb = LocalDbService();
     final cached = await localDb.getProfile(id);
@@ -2680,18 +2708,88 @@ class AppState extends ChangeNotifier {
         enriched['following_count'] = followed.length;
       }
 
-      // ── Real posts count + aggregate likes ────────────────────────
+      // ── Real posts count + real MongoDB aggregate likes ───────────
       try {
-        final pList = await Supabase.instance.client
-            .from('community_posts')
-            .select('id, likes_count')
-            .eq('author_id', realId);
-        enriched['posts_count'] = pList.length;
-        int totalLikes = 0;
+        final pList = List<Map<String, dynamic>>.from(
+          await Supabase.instance.client
+              .from('community_posts')
+              .select('id, listing_id, likes_count')
+              .eq('author_id', realId),
+        );
+
+        List<Map<String, dynamic>> lList = const [];
+        try {
+          lList = List<Map<String, dynamic>>.from(
+            await Supabase.instance.client
+                .from('listings')
+                .select('id')
+                .eq('user_id', realId)
+                .or('is_property_listing.is.null,is_property_listing.eq.false'),
+          );
+        } catch (_) {}
+
+        final seenEntityKeys = <String>{};
+        final engagementEntities = <Map<String, String>>[];
+        final coveredListingIds = <String>{};
+        int legacyLikes = 0;
+
         for (final p in pList) {
-          totalLikes += (p['likes_count'] as num?)?.toInt() ?? 0;
+          final postId = p['id']?.toString() ?? '';
+          final listingId = p['listing_id']?.toString() ?? '';
+          legacyLikes += (p['likes_count'] as num?)?.toInt() ?? 0;
+          if (listingId.isNotEmpty) {
+            coveredListingIds.add(listingId);
+            final key = 'listing:$listingId';
+            if (seenEntityKeys.add(key)) {
+              engagementEntities.add({
+                'id': listingId,
+                'local_id': postId.isNotEmpty ? postId : listingId,
+                'target_type': 'listing',
+              });
+            }
+          } else if (postId.isNotEmpty) {
+            final key = 'post:$postId';
+            if (seenEntityKeys.add(key)) {
+              engagementEntities.add({
+                'id': postId,
+                'local_id': postId,
+                'target_type': 'post',
+              });
+            }
+          }
         }
-        enriched['likes_count'] = totalLikes;
+
+        int unmirroredListingsCount = 0;
+        for (final l in lList) {
+          final listingId = l['id']?.toString() ?? '';
+          if (listingId.isEmpty || coveredListingIds.contains(listingId)) {
+            continue;
+          }
+          unmirroredListingsCount++;
+          final key = 'listing:$listingId';
+          if (seenEntityKeys.add(key)) {
+            engagementEntities.add({
+              'id': listingId,
+              'local_id': listingId,
+              'target_type': 'listing',
+            });
+          }
+        }
+
+        enriched['posts_count'] = pList.length + unmirroredListingsCount;
+
+        final mongoLikes = await social.fetchTotalLikesForEntities(
+          engagementEntities,
+        );
+        if (mongoLikes != null) {
+          enriched['likes_count'] = mongoLikes;
+        } else {
+          final cachedRow = await LocalDbService().getProfile(realId);
+          final cachedLikes = (cachedRow?['likes_count'] as num?)?.toInt() ?? 0;
+          enriched['likes_count'] = cachedLikes > legacyLikes
+              ? cachedLikes
+              : legacyLikes;
+        }
       } catch (_) {}
 
       // ── Real trust score & reputation calculation ─────────────────
@@ -2722,30 +2820,59 @@ class AppState extends ChangeNotifier {
       final profile = Profile.fromMap(enriched);
 
       // ── Persist enriched data to local cache ──────────────────────
-      final localDb = LocalDbService();
-      await localDb.database
-          .then(
-            (db) => db.insert('social_profiles', {
-              'id': realId,
-              'username': profile.username,
-              'display_name': profile.fullName,
-              'photo_url': profile.avatarUrl,
-              'bio': profile.bio,
-              'trust_score': profile.trustScore,
-              'trust_score_tier': profile.trustScoreTier,
-              'is_verified': profile.verified ? 1 : 0,
-              'ai_verified': profile.aiVerified ? 1 : 0,
-              'district': profile.district,
-              'followers_count': profile.followersCount,
-              'following_count': profile.followingCount,
-              'likes_count': profile.likesCount,
-              'posts_count': profile.postsCount,
-              'created_at': profile.createdAt.toIso8601String(),
-            }, conflictAlgorithm: ConflictAlgorithm.replace),
-          )
-          .catchError((_) => 0);
+      try {
+        await LocalDbService().saveFullSocialProfile({
+          'id': realId,
+          'username': profile.username,
+          'display_name': profile.fullName,
+          'photo_url': profile.avatarUrl,
+          'bio': profile.bio,
+          'trust_score': profile.trustScore,
+          'trust_score_tier': profile.trustScoreTier,
+          'is_verified': profile.verified ? 1 : 0,
+          'ai_verified': profile.aiVerified ? 1 : 0,
+          'district': profile.district,
+          'followers_count': profile.followersCount,
+          'following_count': profile.followingCount,
+          'likes_count': profile.likesCount,
+          'posts_count': profile.postsCount,
+          'reputation': profile.reputation,
+          'created_at': profile.createdAt.toIso8601String(),
+        });
+      } catch (_) {}
 
-      targetProfileId = realId;
+      syncedProfiles[realId] = profile;
+      if (realId != id) {
+        syncedProfiles[id] = profile;
+      }
+      social.invalidateProfileCache(realId);
+
+      if (realId == user?.id) {
+        myProfile = {
+          ...?myProfile,
+          'id': realId,
+          'username': profile.username,
+          if (profile.fullName != null && profile.fullName!.isNotEmpty)
+            'full_name': profile.fullName,
+          if (profile.avatarUrl != null && profile.avatarUrl!.isNotEmpty)
+            'avatar_url': profile.avatarUrl,
+          'bio': profile.bio ?? '',
+          'trust_score': profile.trustScore,
+          'trust_score_tier': profile.trustScoreTier,
+          'district': profile.district,
+          'followers_count': profile.followersCount,
+          'following_count': profile.followingCount,
+          'likes_count': profile.likesCount,
+          'posts_count': profile.postsCount,
+          'reputation': profile.reputation,
+          'is_artist': profile.isArtist,
+        };
+      }
+
+      if (targetProfileId == null || targetProfileId == id) {
+        targetProfileId = realId;
+      }
+      notify();
       return profile;
     } catch (e) {
       debugPrint('Profile Sync Failure: $e');
@@ -2754,7 +2881,13 @@ class AppState extends ChangeNotifier {
   }
 
   void _backgroundSyncProfile(String id) async {
-    await syncProfile(id);
+    if (_profileSyncInFlight.contains(id)) return;
+    _profileSyncInFlight.add(id);
+    try {
+      await syncProfile(id);
+    } finally {
+      _profileSyncInFlight.remove(id);
+    }
   }
 
   // ── Chat & Messaging Actions ──
@@ -2795,6 +2928,12 @@ class AppState extends ChangeNotifier {
             );
             if (notif.metadata['interaction_context'] == 'support') {
               await fetchCreatorConversations(force: true);
+            }
+            if (notif.type == 'follow') {
+              unawaited(refreshFollowRelationships());
+              unawaited(syncProfile(subscribedUserId));
+            } else if (notif.type == 'like' || notif.type == 'social') {
+              unawaited(syncProfile(subscribedUserId));
             }
             await loadNotifications();
           },
@@ -3797,10 +3936,20 @@ class AppState extends ChangeNotifier {
     final activeUserId = user?.id;
     if (activeUserId == null) return;
     final remote = await social.fetchNotifications(limit: 50);
+    var hasUnreadFollow = false;
+    var hasUnreadEngagement = false;
     for (final item in remote) {
       final notification = AppNotification.fromMap(item);
       if (notification.id.isEmpty || notification.userId != activeUserId) {
         continue;
+      }
+      if (!notification.isRead) {
+        if (notification.type == 'follow') hasUnreadFollow = true;
+        if (notification.type == 'follow' ||
+            notification.type == 'like' ||
+            notification.type == 'social') {
+          hasUnreadEngagement = true;
+        }
       }
       await NotificationService().showNotification(
         notification,
@@ -3809,6 +3958,12 @@ class AppState extends ChangeNotifier {
       );
     }
     await loadNotifications();
+    if (hasUnreadFollow) {
+      unawaited(refreshFollowRelationships());
+    }
+    if (hasUnreadEngagement) {
+      unawaited(syncProfile(activeUserId));
+    }
   }
 
   void openNotification(AppNotification notification) {
@@ -3816,6 +3971,10 @@ class AppState extends ChangeNotifier {
       unawaited(markNotificationAsRead(notification.id));
     }
     if (notification.targetType == 'profile' && notification.targetId != null) {
+      if (notification.type == 'follow') {
+        unawaited(refreshFollowRelationships());
+      }
+      unawaited(syncProfile(notification.targetId!));
       go('public_profile', extra: notification.targetId);
       return;
     }
