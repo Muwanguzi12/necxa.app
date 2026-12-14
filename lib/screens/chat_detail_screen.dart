@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:universal_io/io.dart';
 import '../theme.dart';
 import '../app_state.dart';
@@ -309,6 +310,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                   }
                 },
                 isRecording: _isRecording,
+                enableMediaControls: !kIsWeb,
                 onStartRecord: _startRecording,
                 onStopRecord: _stopRecording,
               ),
@@ -1008,6 +1010,7 @@ class _MsgInput extends StatelessWidget {
   final VoidCallback onSend;
   final VoidCallback onAttach;
   final bool isRecording;
+  final bool enableMediaControls;
   final VoidCallback onStartRecord;
   final VoidCallback onStopRecord;
 
@@ -1017,6 +1020,7 @@ class _MsgInput extends StatelessWidget {
     required this.onSend,
     required this.onAttach,
     required this.isRecording,
+    this.enableMediaControls = true,
     required this.onStartRecord,
     required this.onStopRecord,
   });
@@ -1032,12 +1036,14 @@ class _MsgInput extends StatelessWidget {
       child: SafeArea(
         child: Row(
           children: [
-            IconButton(
-              icon: Icon(Icons.add_circle_outline, color: C.dim, size: 28),
-              onPressed: onAttach,
-              splashRadius: 24,
-            ),
-            const SizedBox(width: 4),
+            if (enableMediaControls) ...[
+              IconButton(
+                icon: Icon(Icons.add_circle_outline, color: C.dim, size: 28),
+                onPressed: onAttach,
+                splashRadius: 24,
+              ),
+              const SizedBox(width: 4),
+            ],
             Expanded(
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -1062,29 +1068,31 @@ class _MsgInput extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            // Voice Record Button
-            GestureDetector(
-              onLongPressStart: (_) => onStartRecord(),
-              onLongPressEnd: (_) => onStopRecord(),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: isRecording
-                      ? Colors.red.withOpacity(0.2)
-                      : C.text.withOpacity(.05),
-                  shape: BoxShape.circle,
-                  border: isRecording
-                      ? Border.all(color: Colors.redAccent, width: 2)
-                      : null,
-                ),
-                child: Icon(
-                  isRecording ? Icons.mic_rounded : Icons.mic_none_rounded,
-                  color: isRecording ? Colors.redAccent : C.dim,
-                  size: 24,
+            if (enableMediaControls) ...[
+              GestureDetector(
+                onLongPressStart: (_) => onStartRecord(),
+                onLongPressEnd: (_) => onStopRecord(),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: isRecording
+                        ? Colors.red.withOpacity(0.2)
+                        : C.text.withOpacity(.05),
+                    shape: BoxShape.circle,
+                    border: isRecording
+                        ? Border.all(color: Colors.redAccent, width: 2)
+                        : null,
+                  ),
+                  child: Icon(
+                    isRecording ? Icons.mic_rounded : Icons.mic_none_rounded,
+                    color: isRecording ? Colors.redAccent : C.dim,
+                    size: 24,
+                  ),
                 ),
               ),
-            ),
+  
+            ],
             const SizedBox(width: 12),
             GestureDetector(
               onTap: onSend,
