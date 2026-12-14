@@ -106,6 +106,79 @@ class HomeScreen extends StatelessWidget {
               ],
             ),
           ),
+          if (kIsWeb) ...[
+            GestureDetector(
+              onTap: () => state.go('chat'),
+              child: ListenableBuilder(
+                listenable: state,
+                builder: (context, _) {
+                  final unread = state.rooms.fold<int>(
+                    0,
+                    (total, room) => total + room.myUnread,
+                  );
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: C.brand.withValues(alpha: .09),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: C.brand.withValues(alpha: .35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              color: C.brand,
+                              size: 19,
+                            ),
+                            if (unread > 0)
+                              Positioned(
+                                right: -7,
+                                top: -7,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  decoration: const BoxDecoration(
+                                    color: Colors.redAccent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 15,
+                                    minHeight: 15,
+                                  ),
+                                  child: Text(
+                                    unread > 99 ? '99+' : '$unread',
+                                    textAlign: TextAlign.center,
+                                    style: dm(
+                                      sz: 8,
+                                      c: Colors.white,
+                                      w: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(width: 6),
+                        Text('Chat', style: syne(sz: 11, c: C.text)),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
           GestureDetector(
             onTap: () => _showAiChat(context, state),
             child: Container(
