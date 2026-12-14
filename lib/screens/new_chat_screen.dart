@@ -38,6 +38,10 @@ class _NewChatScreenState extends State<NewChatScreen>
   List<Contact> _phoneContacts = [];
   List<Map<String, dynamic>> _necxaMatches = [];
   String _contactFilter = '';
+  final TextEditingController _webUserCtrl = TextEditingController();
+  bool _webSearching = false;
+  List<Map<String, dynamic>> _webSearchResults = [];
+  String? _webSearchError;
 
   // Saved contacts state
   List<Map<String, dynamic>> _savedContacts = [];
@@ -55,6 +59,7 @@ class _NewChatScreenState extends State<NewChatScreen>
   void dispose() {
     _tabs.dispose();
     _emailCtrl.dispose();
+    _webUserCtrl.dispose();
     super.dispose();
   }
 
@@ -98,6 +103,40 @@ class _NewChatScreenState extends State<NewChatScreen>
       setState(() {
         _emailError = 'Search failed: ${getUserFriendlyError(e)}';
         _emailSearching = false;
+      });
+    }
+  }
+
+  Future<void> _searchWebUsers() async {
+    final query = _webUserCtrl.text.trim();
+    if (query.length < 2) {
+      setState(() => _webSearchError = 'Enter at least 2 characters');
+      return;
+    }
+    setState(() {
+      _webSearching = true;
+      _webSearchError = null;
+    });
+    try {
+      final rows = await _supabase
+          .from('profiles')
+          .select('id, full_name, avatar_url, email, is_agent, trust_score')
+          .ilike('full_name', '%$query%')
+          .neq('id', widget.state.user?.id ?? '')
+          .limit(20);
+      if (!mounted) return;
+      setState(() {
+        _webSearchResults = List<Map<String, dynamic>>.from(rows);
+        _webSearching = false;
+        if (_webSearchResults.isEmpty) {
+          _webSearchError = 'No NECXA users found for "$query"';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _webSearching = false;
+        _webSearchError = 'Search failed: ${getUserFriendlyError(e)}';
       });
     }
   }
@@ -243,39 +282,144 @@ class _NewChatScreenState extends State<NewChatScreen>
   // ------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    final isWide = MediaQuery.sizeOf(context).width >= 760;
     return Scaffold(
       backgroundColor: C.bg,
       appBar: AppBar(
-        backgroundColor: Colors.black,
+        backgroundColor: C.card,
         leading: IconButton(
-          icon: const Icon(Icons.close),
+          tooltip: 'Back',
+          icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => widget.state.goBack(),
         ),
         title: Text(
-          'New Message',
+          'Messages',
           style: syne(sz: 20, w: FontWeight.w800, c: C.text),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh inbox',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: () => widget.state.fetchConversations(),
+          ),
+          const SizedBox(width: 8),
+        ],
         bottom: TabBar(
           controller: _tabs,
+          isScrollable: isWide,
+          tabAlignment: isWide ? TabAlignment.start : TabAlignment.fill,
           indicatorColor: C.brand,
           labelColor: C.brand,
           unselectedLabelColor: C.dim,
           labelStyle: syne(sz: 12, w: FontWeight.w700, c: C.brand),
           tabs: const [
-            Tab(icon: Icon(Icons.all_inbox), text: 'Inbox'),
+            Tab(icon: Icon(Icons.forum_outlined), text: 'Inbox'),
             Tab(icon: Icon(Icons.email_outlined), text: 'Email'),
-            Tab(icon: Icon(Icons.contacts_outlined), text: 'Contacts'),
+            Tab(icon: Icon(Icons.person_search_outlined), text: 'Find people'),
             Tab(icon: Icon(Icons.star_outline), text: 'Saved'),
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabs,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: isWide ? 1120 : 760),
+          child: TabBarView(
+            controller: _tabs,
+            children: [
+              _buildInboxTab(),
+              _buildEmailTab(),
+              kIsWeb ? _buildWebPeopleTab() : _buildContactsTab(),
+              _buildSavedTab(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWebPeopleTab() {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildInboxTab(),
-          _buildEmailTab(),
-          _buildContactsTab(),
-          _buildSavedTab(),
+          Text('Find people on NECXA', style: syne(sz: 20, w: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text(
+            'Search by a person’s name and start a direct conversation.',
+            style: dm(sz: 13, c: C.dim),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _webUserCtrl,
+                  style: dm(),
+                  decoration: InputDecoration(
+                    hintText: 'Search by full name',
+                    prefixIcon: Icon(Icons.search, color: C.dim),
+                    filled: true,
+                    fillColor: C.card,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  onSubmitted: (_) => _searchWebUsers(),
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton(
+                onPressed: _webSearching ? null : _searchWebUsers,
+                style: FilledButton.styleFrom(
+                  backgroundColor: C.brand,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                ),
+                child: _webSearching
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Search'),
+              ),
+            ],
+          ),
+          if (_webSearchError != null) ...[
+            const SizedBox(height: 14),
+            Text(_webSearchError!, style: dm(sz: 12, c: C.dim)),
+          ],
+          const SizedBox(height: 14),
+          Expanded(
+            child: ListView.separated(
+              itemCount: _webSearchResults.length,
+              separatorBuilder: (_, __) => Divider(color: C.border),
+              itemBuilder: (context, index) {
+                final person = _webSearchResults[index];
+                return ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  leading: _avatar(person['avatar_url']?.toString(),
+                      person['full_name']?.toString() ?? 'NECXA user', 44),
+                  title: Text(
+                    person['full_name']?.toString() ?? 'NECXA user',
+                    style: syne(sz: 14, w: FontWeight.w700, c: C.text),
+                  ),
+                  subtitle: Text(
+                    person['is_agent'] == true ? 'Verified agent' : 'NECXA member',
+                    style: dm(sz: 11, c: C.dim),
+                  ),
+                  trailing: Icon(Icons.chat_bubble_outline, color: C.brand),
+                  onTap: () => _openChatWith(
+                    person['id'].toString(),
+                    person['full_name']?.toString() ?? 'NECXA user',
+                    person['avatar_url']?.toString(),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
