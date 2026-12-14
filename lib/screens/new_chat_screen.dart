@@ -42,6 +42,7 @@ class _NewChatScreenState extends State<NewChatScreen>
   bool _webSearching = false;
   List<Map<String, dynamic>> _webSearchResults = [];
   String? _webSearchError;
+  String _inboxFilter = '';
 
   // Saved contacts state
   List<Map<String, dynamic>> _savedContacts = [];
@@ -431,10 +432,34 @@ class _NewChatScreenState extends State<NewChatScreen>
       return Center(child: CircularProgressIndicator(color: C.brand));
     }
 
-    final convos = widget.state.conversations;
+    final convos = widget.state.conversations.where((room) {
+      final query = _inboxFilter.trim().toLowerCase();
+      if (query.isEmpty) return true;
+      return room.displayName.toLowerCase().contains(query) ||
+          (room.lastMessage ?? '').toLowerCase().contains(query);
+    }).toList();
 
     return Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: TextField(
+            onChanged: (value) => setState(() => _inboxFilter = value),
+            style: dm(sz: 13),
+            decoration: InputDecoration(
+              hintText: 'Search conversations',
+              hintStyle: dm(sz: 13, c: C.dim),
+              prefixIcon: Icon(Icons.search_rounded, color: C.dim, size: 20),
+              filled: true,
+              fillColor: C.card,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(13),
+                borderSide: BorderSide.none,
+              ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            ),
+          ),
+        ),
         // ?? Separate Creator Social Entry
         GestureDetector(
           onTap: () => widget.state.go('creator-chat-list'),
@@ -490,7 +515,7 @@ class _NewChatScreenState extends State<NewChatScreen>
           Expanded(
             child: Center(
               child: Text(
-                'No active conversations yet.',
+                '_inboxFilter.isEmpty ? 'No active conversations yet.' : 'No conversations match your search.'',
                 style: dm(sz: 14, c: C.dim),
               ),
             ),
