@@ -1,5 +1,6 @@
 import 'package:livekit_client/livekit_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'dart:ui';
 import 'dart:async';
@@ -1846,6 +1847,17 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
 
   Future<void> _applyLiveEffectsProcessing() async {
     if (!mounted) return;
+
+    // NECXA's live_beauty frame processor currently exists only in the
+    // Android host app. Do not invoke its MethodChannel on iOS or browsers;
+    // standard LiveKit camera/audio publishing remains available there.
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      if (_faceSymmetryProcessorAttached && mounted) {
+        setState(() => _faceSymmetryProcessorAttached = false);
+      }
+      _attachedEffectsTrackId = null;
+      return;
+    }
     final track = widget
         .state
         .live
