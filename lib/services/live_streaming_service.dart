@@ -134,6 +134,11 @@ class LiveStreamingService {
     if (!camera && !microphone) {
       throw ArgumentError('Enable camera or microphone before joining as a guest.');
     }
+    // On the web, browsers own camera/microphone permission prompts.
+    // LiveKit requests getUserMedia when the local tracks are enabled in
+    // _connect(); permission_handler has no browser permission implementation.
+    if (kIsWeb) return;
+
     final permissions = <Permission>[
       if (camera) Permission.camera,
       if (microphone) Permission.microphone,
