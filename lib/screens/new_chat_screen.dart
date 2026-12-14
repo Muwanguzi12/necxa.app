@@ -515,7 +515,9 @@ class _NewChatScreenState extends State<NewChatScreen>
           Expanded(
             child: Center(
               child: Text(
-                '_inboxFilter.isEmpty ? 'No active conversations yet.' : 'No conversations match your search.'',
+                _inboxFilter.isEmpty
+                    ? 'No active conversations yet.'
+                    : 'No conversations match your search.',
                 style: dm(sz: 14, c: C.dim),
               ),
             ),
