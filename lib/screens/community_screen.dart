@@ -2575,15 +2575,19 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
                     onTap: _showComments,
                   ),
                   const SizedBox(height: 14),
-                  _actionButton(
-                    icon: Icons.card_giftcard,
-                    label:
-                        (widget.post['gifts_count'] != null &&
-                            (widget.post['gifts_count'] as num) > 0)
-                        ? kNum(widget.post['gifts_count'])
-                        : 'Gift',
-                    iconColor: Colors.amberAccent,
-                    onTap: () {
+                  ListenableBuilder(
+                    listenable: widget.state,
+                    builder: (context, _) {
+                      final totalGifts =
+                          ((widget.post['gifts_count'] as num?)?.toInt() ?? 0) +
+                          widget.state.giftCountDeltaFor(
+                            widget.post['id']?.toString(),
+                          );
+                      return _actionButton(
+                        icon: Icons.card_giftcard,
+                        label: totalGifts > 0 ? kNum(totalGifts) : 'Gift',
+                        iconColor: Colors.amberAccent,
+                        onTap: () {
                       final receiverId = widget.post['author_id']?.toString();
                       if (receiverId == widget.state.user?.id) {
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -2598,8 +2602,11 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
                       widget.state.targetProfileId = widget.post['author_id'];
                       widget.state.listingId = widget.post['id'];
                       widget.state.giftContextType = 'creator_post';
+                      widget.state.giftReceiverName = username;
                       widget.state.showGiftFloat = true;
                       widget.state.notify();
+                    },
+                      );
                     },
                   ),
                   const SizedBox(height: 14),
@@ -4525,30 +4532,38 @@ class _ShopReelItemState extends State<_ShopReelItem>
                     },
                   ),
                   const SizedBox(height: 16),
-                  _shopAction(
-                    icon: Icons.card_giftcard,
-                    label:
-                        (widget.listing['gifts_count'] != null &&
-                            (widget.listing['gifts_count'] as num) > 0)
-                        ? kNum(widget.listing['gifts_count'])
-                        : 'Gift',
-                    iconColor: Colors.amberAccent,
-                    onTap: () {
-                      if (authorId == widget.state.user?.id) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'You cannot send a gift to yourself.',
-                            ),
-                          ),
-                        );
-                        return;
-                      }
-                      widget.state.targetProfileId = authorId;
-                      widget.state.listingId = widget.listing['id'];
-                      widget.state.giftContextType = 'listing';
-                      widget.state.showGiftFloat = true;
-                      widget.state.notify();
+                  ListenableBuilder(
+                    listenable: widget.state,
+                    builder: (context, _) {
+                      final totalGifts =
+                          ((widget.listing['gifts_count'] as num?)?.toInt() ??
+                              0) +
+                          widget.state.giftCountDeltaFor(
+                            widget.listing['id']?.toString(),
+                          );
+                      return _shopAction(
+                        icon: Icons.card_giftcard,
+                        label: totalGifts > 0 ? kNum(totalGifts) : 'Gift',
+                        iconColor: Colors.amberAccent,
+                        onTap: () {
+                          if (authorId == widget.state.user?.id) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'You cannot send a gift to yourself.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          widget.state.targetProfileId = authorId;
+                          widget.state.listingId = widget.listing['id'];
+                          widget.state.giftContextType = 'listing';
+                          widget.state.giftReceiverName = vendorName;
+                          widget.state.showGiftFloat = true;
+                          widget.state.notify();
+                        },
+                      );
                     },
                   ),
                   const SizedBox(height: 16),

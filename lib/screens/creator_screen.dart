@@ -264,9 +264,11 @@ class CreatorScreen extends StatelessWidget {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (_) => GiftOverlay(
         state: state,
         receiverId: p.creatorId,
+        receiverName: p.creator,
         postId: p.id,
         contextType: p.type == 'live' ? 'live_stream' : 'creator_post',
       ),

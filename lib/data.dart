@@ -290,24 +290,15 @@ String? giftNotificationImageUrlFor(String giftId) {
 String? giftPickerImageUrlFor(String giftId) => giftPickerImageUrls[giftId];
 
 final List<Gift> gifts = [
-  Gift(id: 'rose',       emoji: '🌹', name: 'Rose',        price: 1,     fee: 0,    imageUrl: giftPickerImageUrls['rose'], notificationImageUrl: '$_giftCdn/rose.jpeg'),
-  Gift(id: 'clap',       emoji: '👏', name: 'Clap',        price: 2,     fee: 0,    imageUrl: giftPickerImageUrls['clap'], notificationImageUrl: '$_giftCdn/clap.jpeg'),
-  Gift(id: 'heart',      emoji: '❤️', name: 'Heart',       price: 3,     fee: 0,    imageUrl: giftPickerImageUrls['heart']),
-  Gift(id: 'coffee',     emoji: '☕', name: 'Coffee',      price: 5,     fee: 1,    imageUrl: giftPickerImageUrls['coffee'], notificationImageUrl: '$_giftCdn/coffee.jpeg'),
-  Gift(id: 'star',       emoji: '⭐', name: 'Star',        price: 5,     fee: 1,    imageUrl: giftPickerImageUrls['star'], notificationImageUrl: '$_giftCdn/star.jpeg'),
-  Gift(id: 'fire',       emoji: '🔥', name: 'Fire',        price: 10,    fee: 1,    imageUrl: giftPickerImageUrls['fire'], notificationImageUrl: '$_giftCdn/fire.jpeg'),
-  Gift(id: 'rocket',     emoji: '🚀', name: 'Rocket',      price: 20,    fee: 2,    imageUrl: giftPickerImageUrls['rocket'], notificationImageUrl: '$_giftCdn/rocket.jpeg'),
-  Gift(id: 'crown',      emoji: '👑', name: 'Crown',       price: 25,    fee: 3,    imageUrl: giftPickerImageUrls['crown']),
-  Gift(id: 'trophy',     emoji: '🏆', name: 'Trophy',      price: 50,    fee: 6,    imageUrl: giftPickerImageUrls['trophy'], notificationImageUrl: '$_giftCdn/trophy.jpeg'),
-  Gift(id: 'diamond',    emoji: '💎', name: 'Diamond',     price: 50,    fee: 6,    imageUrl: giftPickerImageUrls['diamond'], notificationImageUrl: '$_giftCdn/diamond.jpeg'),
-  Gift(id: 'money_bag',   emoji: '💰', name: 'Money Bag',   price: 100,   fee: 11,   imageUrl: giftPickerImageUrls['money_bag'], notificationImageUrl: '$_giftCdn/money_bag.jpeg'),
-  Gift(id: 'sports_car',  emoji: '🏎️', name: 'Sports Car',  price: 200,   fee: 22,   imageUrl: giftPickerImageUrls['sports_car'], notificationImageUrl: '$_giftCdn/sports_car.jpeg'),
-  Gift(id: 'yacht',      emoji: '🛥️', name: 'Yacht',       price: 500,   fee: 55,   imageUrl: giftPickerImageUrls['yacht'], notificationImageUrl: '$_giftCdn/yacht.jpeg'),
-  Gift(id: 'mansion',    emoji: '🏰', name: 'Mansion',     price: 1000,  fee: 110,  imageUrl: giftPickerImageUrls['mansion']),
-  Gift(id: 'jet',        emoji: '✈️', name: 'Private Jet', price: 1500,  fee: 165,  imageUrl: giftPickerImageUrls['jet'], notificationImageUrl: '$_giftCdn/jet.jpeg'),
-  Gift(id: 'globe',      emoji: '🌍', name: 'Globe',       price: 5000,  fee: 550,  imageUrl: giftPickerImageUrls['globe']),
-  Gift(id: 'stadium',    emoji: '🏟️', name: 'Stadium',     price: 10000, fee: 1100, imageUrl: giftPickerImageUrls['stadium']),
-  Gift(id: 'ressort',    emoji: '🎢', name: 'Ressort',     price: 50000, fee: 5500, imageUrl: giftPickerImageUrls['ressort']),
+  Gift(id: 'rose',    emoji: '🌹', name: 'Rose',    price: 1,  fee: 0, imageUrl: giftPickerImageUrls['rose'],    notificationImageUrl: '$_giftCdn/rose.jpeg'),
+  Gift(id: 'clap',    emoji: '👏', name: 'Clap',    price: 2,  fee: 0, imageUrl: giftPickerImageUrls['clap'],    notificationImageUrl: '$_giftCdn/clap.jpeg'),
+  Gift(id: 'heart',   emoji: '❤️', name: 'Heart',   price: 3,  fee: 0, imageUrl: giftPickerImageUrls['heart']),
+  Gift(id: 'coffee',  emoji: '☕', name: 'Coffee',  price: 5,  fee: 1, imageUrl: giftPickerImageUrls['coffee'],  notificationImageUrl: '$_giftCdn/coffee.jpeg'),
+  Gift(id: 'star',    emoji: '⭐', name: 'Star',    price: 5,  fee: 1, imageUrl: giftPickerImageUrls['star'],    notificationImageUrl: '$_giftCdn/star.jpeg'),
+  Gift(id: 'fire',    emoji: '🔥', name: 'Fire',    price: 10, fee: 1, imageUrl: giftPickerImageUrls['fire'],    notificationImageUrl: '$_giftCdn/fire.jpeg'),
+  Gift(id: 'rocket',  emoji: '🚀', name: 'Rocket',  price: 20, fee: 2, imageUrl: giftPickerImageUrls['rocket'],  notificationImageUrl: '$_giftCdn/rocket.jpeg'),
+  Gift(id: 'crown',   emoji: '👑', name: 'Crown',   price: 25, fee: 3, imageUrl: giftPickerImageUrls['crown']),
+  Gift(id: 'diamond', emoji: '💎', name: 'Diamond', price: 50, fee: 6, imageUrl: giftPickerImageUrls['diamond'], notificationImageUrl: '$_giftCdn/diamond.jpeg'),
 ];
 
 const List<Post> posts = [

@@ -63,6 +63,85 @@ class GiftResult {
 }
 
 class FinanceGiftingService {
+  static const List<String> workingGiftOrder = [
+    'rose',
+    'clap',
+    'heart',
+    'coffee',
+    'star',
+    'fire',
+    'rocket',
+    'crown',
+    'diamond',
+  ];
+
+  static final Set<String> workingGiftIds = workingGiftOrder.toSet();
+
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  /// Filters any gift list down to the active, working gifts shown in live
+  /// gifting (Picture 1) and preserves canonical order.
+  static List<GiftItem> filterWorkingGifts(List<GiftItem> items) {
+    final byId = <String, GiftItem>{};
+    for (final item in items) {
+      if (!item.isActive) continue;
+      if (!workingGiftIds.contains(item.id)) continue;
+      byId.putIfAbsent(item.id, () => item);
+    }
+    return [
+      for (final id in workingGiftOrder)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+  }
+
+  /// Normalizes UI gifting contexts into contracts accepted by finance-engine.
+  static ({
+    String contextType,
+    String contextId,
+    String purchaseContextType,
+  }) resolveGiftContext({
+    required String receiverId,
+    String? contextType,
+    String? contextId,
+  }) {
+    final rawType = (contextType ?? '').trim();
+    final trimmedId = (contextId ?? '').trim();
+
+    if (rawType == 'live_stream' || rawType == 'live') {
+      return (
+        contextType: 'live_stream',
+        contextId: trimmedId.isNotEmpty ? trimmedId : 'live:$receiverId',
+        purchaseContextType: 'live_stream_gift',
+      );
+    }
+
+    if (rawType == 'listing' && _uuidPattern.hasMatch(trimmedId)) {
+      return (
+        contextType: 'listing',
+        contextId: trimmedId,
+        purchaseContextType: 'community_gift',
+      );
+    }
+
+    if ((rawType == 'creator_post' || rawType.isEmpty) &&
+        _uuidPattern.hasMatch(trimmedId)) {
+      return (
+        contextType: 'creator_post',
+        contextId: trimmedId,
+        purchaseContextType: 'community_gift',
+      );
+    }
+
+    // public_profile, direct, or non-UUID fallback posts use direct transfer.
+    return (
+      contextType: 'direct',
+      contextId: 'direct:$receiverId',
+      purchaseContextType: 'community_gift',
+    );
+  }
+
   List<GiftItem>? _catalogCache;
 
   Future<List<GiftItem>> fetchGiftItems({bool allowNetwork = true}) async {
@@ -71,20 +150,22 @@ class FinanceGiftingService {
 
     if (!allowNetwork) return _builtInGiftItems();
 
-    await FinanceInitializer.instance.ensureInitialized();
-    final result = await FinanceBackend.instance.invoke('list_gift_items');
-    final remoteItems = (result['giftItems'] as List? ?? const [])
-        .map(
-          (item) => GiftItem.fromJson(Map<String, dynamic>.from(item as Map)),
-        )
-        .toList();
+    try {
+      await FinanceInitializer.instance.ensureInitialized();
+      final result = await FinanceBackend.instance.invoke('list_gift_items');
+      final remoteItems = (result['giftItems'] as List? ?? const [])
+          .map(
+            (item) => GiftItem.fromJson(Map<String, dynamic>.from(item as Map)),
+          )
+          .toList();
 
-    // Finance owns the gift ID and price contract. Do not merge a local list
-    // ahead of it: a stale local ID would pass the UI but be rejected by the
-    // atomic transfer RPC.
-    if (remoteItems.isNotEmpty) {
-      _catalogCache = remoteItems;
-      return List<GiftItem>.of(_catalogCache!);
+      final workingRemote = filterWorkingGifts(remoteItems);
+      if (workingRemote.isNotEmpty) {
+        _catalogCache = workingRemote;
+        return List<GiftItem>.of(_catalogCache!);
+      }
+    } catch (_) {
+      // Fall back to the built-in working gift catalogue if offline/unavailable.
     }
 
     // This is display-only continuity while Finance is temporarily
@@ -103,7 +184,7 @@ class FinanceGiftingService {
             emoji: gift.emoji,
             ncxValue: gift.price,
             ugxValue: gift.price * 100,
-            category: gift.price >= 500 ? 'premium' : 'standard',
+            category: gift.price >= 20 ? 'luxury' : 'popular',
             sortOrder: gifts.indexOf(gift) + 1,
             isActive: true,
             imageUrl: gift.imageUrl,

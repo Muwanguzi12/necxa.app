@@ -9,7 +9,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../data.dart';
 import '../theme.dart';
 import '../app_state.dart';
-import '../services/finance_gifting_service.dart';
+import '../widgets/live_gift_sheet.dart';
 import '../widgets/live_overlays.dart';
 import '../widgets/checkout_container.dart';
 import '../widgets/vault_buy_shards_overlay.dart';
@@ -7584,258 +7584,47 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     String? receiverId,
     String? receiverName,
   }) async {
+    final giftReceiverId = receiverId ?? _hostUserId;
+    final senderId = widget.state.user?.id;
+    if (senderId == null || giftReceiverId == null || giftReceiverId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Sign in and join a live host before sending gifts.',
+            style: dm(),
+          ),
+        ),
+      );
+      return;
+    }
+    if (senderId == giftReceiverId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'You cannot gift your own live stream.',
+            style: dm(),
+          ),
+        ),
+      );
+      return;
+    }
+
     final gifts = await widget.state.financeGifting.fetchGiftItems();
     if (!mounted) return;
-    var sending = false;
     final giftReceiverName = receiverName ?? _hostDisplayName;
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF0C0E14),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (_) => StatefulBuilder(
-        builder: (context, setModalState) {
-          Future<void> sendGift(GiftItem gift) async {
-            if (sending) return;
-            final senderId = widget.state.user?.id;
-            final giftReceiverId = receiverId ?? _hostUserId;
-            if (senderId == null || giftReceiverId == null) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Sign in and join a live host before sending gifts.',
-                    style: dm(),
-                  ),
-                ),
-              );
-              return;
-            }
-            if (senderId == giftReceiverId) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'You cannot gift your own live stream.',
-                    style: dm(),
-                  ),
-                ),
-              );
-              return;
-            }
-
-            if (widget.state.coinBalance < gift.ncxValue) {
-              if (widget.state.coinPacks.isEmpty) {
-                widget.state.coinPacks = await widget.state.financeCoinPurchases
-                    .packs();
-              }
-              if (!context.mounted) return;
-              if (widget.state.coinPacks.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Coin packs are temporarily unavailable.',
-                      style: dm(),
-                    ),
-                  ),
-                );
-                return;
-              }
-              final purchased = await showModalBottomSheet<bool>(
-                context: context,
-                backgroundColor: Colors.transparent,
-                isScrollControlled: true,
-                builder: (_) => VaultBuyShardsOverlay(
-                  state: widget.state,
-                  minimumNcx: gift.ncxValue - widget.state.coinBalance.toInt(),
-                  purchaseContextType: 'live_stream_gift',
-                  purchaseContextId: _channelName,
-                  targetGiftItemId: gift.id,
-                ),
-              );
-              if (!context.mounted) return;
-              if (purchased != true) return;
-              await widget.state.syncVault();
-              if (!context.mounted) return;
-              if (widget.state.coinBalance < gift.ncxValue) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'The wallet still needs more NCX for this gift.',
-                      style: dm(),
-                    ),
-                  ),
-                );
-                return;
-              }
-            }
-
-            setModalState(() => sending = true);
-            final result = await widget.state.financeGifting.sendGift(
-              senderId: senderId,
-              receiverId: giftReceiverId,
-              giftItemId: gift.id,
-              ncxAmount: gift.ncxValue,
-              contextType: 'live_stream',
-              contextId: _channelName,
-              contextNote: 'Live gift for $giftReceiverName: ${gift.name}',
-              senderName: NecxaUser.name(
-                widget.state.myProfile,
-                email: widget.state.user?.email,
-                fallback: widget.state.myDisplayName ?? 'Necxa User',
-              ),
-              senderAvatar: widget.state.myAvatarUrl,
-              currentBalance: widget.state.coinBalance,
-            );
-
-            if (!mounted) return;
-            if (!result.success) {
-              setModalState(() => sending = false);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(result.message, style: dm())),
-              );
-              return;
-            }
-
-            Navigator.pop(context);
-          }
-
-          return Container(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: C.dim,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Send a gift to support $giftReceiverName!',
-                      style: syne(sz: 12, w: FontWeight.bold, c: C.text),
-                    ),
-                    if (sending)
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: ['Popular', 'New', 'Luxury', 'Fun', 'Bundle'].map((
-                    tab,
-                  ) {
-                    final isSelected = tab == 'Popular';
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      child: Text(
-                        tab,
-                        style: syne(
-                          sz: 12,
-                          w: isSelected ? FontWeight.bold : FontWeight.normal,
-                          c: isSelected ? C.brand : C.dim,
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 20),
-                GridView.count(
-                  shrinkWrap: true,
-                  crossAxisCount: 3,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                  childAspectRatio: 0.9,
-                  children: gifts.take(9).map((gift) {
-                    return GestureDetector(
-                      onTap: sending ? null : () => sendGift(gift),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: C.text.withOpacity(0.05),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: C.dim),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            SizedBox(
-                              width: 40,
-                              height: 40,
-                              child: () {
-                                final url =
-                                    gift.imageUrl ??
-                                    'https://anregykcgolpgxecfxej.supabase.co/storage/v1/object/public/gift-icons/${gift.id}.jpeg';
-                                return ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: CachedNetworkImage(
-                                    imageUrl: url,
-                                    fit: BoxFit.cover,
-                                    placeholder: (_, __) => Center(
-                                      child: Text(
-                                        gift.emoji,
-                                        style: const TextStyle(fontSize: 32),
-                                      ),
-                                    ),
-                                    errorWidget: (_, __, ___) => Center(
-                                      child: Text(
-                                        gift.emoji,
-                                        style: const TextStyle(fontSize: 32),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }(),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              gift.name,
-                              style: dm(sz: 11, w: FontWeight.bold, c: C.text),
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(
-                                  Icons.monetization_on,
-                                  color: Colors.amber,
-                                  size: 10,
-                                ),
-                                const SizedBox(width: 2),
-                                Text(
-                                  '${gift.ncxValue}',
-                                  style: dm(
-                                    sz: 10,
-                                    w: FontWeight.w900,
-                                    c: Colors.amber,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-              ],
-            ),
-          );
-        },
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => LiveGiftPickerSheet(
+        state: widget.state,
+        receiverId: giftReceiverId,
+        receiverName: giftReceiverName,
+        contextType: 'live_stream',
+        contextId: _channelName,
+        initialGifts: gifts,
+        onDismiss: () => Navigator.pop(ctx),
       ),
     );
   }

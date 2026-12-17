@@ -200,14 +200,12 @@ class _PublicProfileScreenState extends State<PublicProfileScreen>
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.85,
-        child: GiftContainer(
-          state: widget.state,
-          receiverId: profile.id,
-          contextType: 'public_profile',
-          onDismiss: () => Navigator.pop(ctx),
-        ),
+      builder: (ctx) => GiftContainer(
+        state: widget.state,
+        receiverId: profile.id,
+        receiverName: resolvePublicProfileName(profile, widget.state),
+        contextType: 'public_profile',
+        onDismiss: () => Navigator.pop(ctx),
       ),
     );
   }

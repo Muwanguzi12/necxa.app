@@ -160,16 +160,20 @@ const GIFT_CATALOGUE = [
   { id: "rocket", name: "Rocket", emoji: "🚀", ncx_value: 20, ugx_value: 2000, category: "standard", sort_order: 7, is_active: true },
   { id: "crown", name: "Crown", emoji: "👑", ncx_value: 25, ugx_value: 2500, category: "standard", sort_order: 8, is_active: true },
   { id: "diamond", name: "Diamond", emoji: "💎", ncx_value: 50, ugx_value: 5000, category: "premium", sort_order: 9, is_active: true },
-  { id: "trophy", name: "Trophy", emoji: "🏆", ncx_value: 50, ugx_value: 5000, category: "premium", sort_order: 10, is_active: true },
-  { id: "money_bag", name: "Money Bag", emoji: "💰", ncx_value: 100, ugx_value: 10000, category: "premium", sort_order: 11, is_active: true },
-  { id: "sports_car", name: "Sports Car", emoji: "🏎️", ncx_value: 200, ugx_value: 20000, category: "premium", sort_order: 12, is_active: true },
-  { id: "yacht", name: "Yacht", emoji: "🛥️", ncx_value: 500, ugx_value: 50000, category: "premium", sort_order: 13, is_active: true },
-  { id: "mansion", name: "Mansion", emoji: "🏰", ncx_value: 1000, ugx_value: 100000, category: "premium", sort_order: 14, is_active: true },
-  { id: "jet", name: "Private Jet", emoji: "✈️", ncx_value: 1500, ugx_value: 150000, category: "premium", sort_order: 15, is_active: true },
-  { id: "globe", name: "Globe", emoji: "🌍", ncx_value: 5000, ugx_value: 500000, category: "epic", sort_order: 16, is_active: true },
-  { id: "stadium", name: "Stadium", emoji: "🏟️", ncx_value: 10000, ugx_value: 1000000, category: "epic", sort_order: 17, is_active: true },
-  { id: "ressort", name: "Ressort", emoji: "🎢", ncx_value: 50000, ugx_value: 5000000, category: "legendary", sort_order: 18, is_active: true },
+  { id: "trophy", name: "Trophy", emoji: "🏆", ncx_value: 50, ugx_value: 5000, category: "premium", sort_order: 10, is_active: false },
+  { id: "money_bag", name: "Money Bag", emoji: "💰", ncx_value: 100, ugx_value: 10000, category: "premium", sort_order: 11, is_active: false },
+  { id: "sports_car", name: "Sports Car", emoji: "🏎️", ncx_value: 200, ugx_value: 20000, category: "premium", sort_order: 12, is_active: false },
+  { id: "yacht", name: "Yacht", emoji: "🛥️", ncx_value: 500, ugx_value: 50000, category: "premium", sort_order: 13, is_active: false },
+  { id: "mansion", name: "Mansion", emoji: "🏰", ncx_value: 1000, ugx_value: 100000, category: "premium", sort_order: 14, is_active: false },
+  { id: "jet", name: "Private Jet", emoji: "✈️", ncx_value: 1500, ugx_value: 150000, category: "premium", sort_order: 15, is_active: false },
+  { id: "globe", name: "Globe", emoji: "🌍", ncx_value: 5000, ugx_value: 500000, category: "epic", sort_order: 16, is_active: false },
+  { id: "stadium", name: "Stadium", emoji: "🏟️", ncx_value: 10000, ugx_value: 1000000, category: "epic", sort_order: 17, is_active: false },
+  { id: "ressort", name: "Ressort", emoji: "🎢", ncx_value: 50000, ugx_value: 5000000, category: "legendary", sort_order: 18, is_active: false },
 ] as const;
+
+const WORKING_GIFT_IDS = GIFT_CATALOGUE
+  .filter((item) => item.is_active)
+  .map((item) => item.id);
 
 // ── Pesapal helpers ─────────────────────────────────────────────────────────
 async function getPesapalToken(): Promise<string> {
@@ -2776,6 +2780,7 @@ serve(async (req) => {
         .from("gift_items")
         .select("*")
         .eq("is_active", true)
+        .in("id", [...WORKING_GIFT_IDS])
         .order("sort_order", { ascending: true });
       if (error) throw new Error(error.message);
       return json({ success: true, giftItems });
@@ -2804,6 +2809,9 @@ serve(async (req) => {
       }
       if (!receiverId || !giftItemId || !contextId || ncxAmount <= 0) {
         return json({ success: false, message: "Gift recipient, item, context, and amount are required." }, 400);
+      }
+      if (!new Set<string>(WORKING_GIFT_IDS).has(giftItemId)) {
+        return json({ success: false, message: "Selected gift is not available." }, 400);
       }
 
       // ── Server-Side Proof of Work (PoW) Verification ───────────────────────

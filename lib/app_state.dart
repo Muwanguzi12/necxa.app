@@ -1002,6 +1002,7 @@ class AppState extends ChangeNotifier {
   String? targetProfileId;
   String? communityPostId;
   String? giftContextType; // e.g. 'creator_post', 'listing', 'live_stream'
+  String? giftReceiverName;
   String creatorTab = 'feed';
 
   /// Set by upload wizard — CommunityScreen consumes this once to auto-switch tabs
@@ -1024,9 +1025,23 @@ class AppState extends ChangeNotifier {
   String? giftName;
   int? giftFee;
   bool showGiftFloat = false;
+  final Map<String, int> giftCountDeltas = {};
   bool showCheckoutOverlay = false;
   Map<String, dynamic>? selectedListing;
   Map<String, dynamic>? pendingCheckoutListing;
+
+  int giftCountDeltaFor(String? contextId) {
+    final key = contextId?.trim();
+    if (key == null || key.isEmpty) return 0;
+    return giftCountDeltas[key] ?? 0;
+  }
+
+  void recordSentGift({String? contextId}) {
+    final key = contextId?.trim();
+    if (key == null || key.isEmpty) return;
+    giftCountDeltas[key] = (giftCountDeltas[key] ?? 0) + 1;
+    notify();
+  }
 
   // ── LOCAL SHOWCASE CACHE ──
   Map<String, List<Map<String, dynamic>>> cachedUserShowcases = {};

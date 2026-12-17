@@ -43,6 +43,7 @@ class _GiftFloatState extends State<GiftFloat> with SingleTickerProviderStateMix
     }
     widget.state.listingId = null;
     widget.state.giftContextType = null;
+    widget.state.giftReceiverName = null;
     widget.state.showGiftFloat = false;
     widget.state.notify();
   }
@@ -60,7 +61,7 @@ class _GiftFloatState extends State<GiftFloat> with SingleTickerProviderStateMix
               child: FadeTransition(
                 opacity: _fade,
                 child: Container(
-                  color: Colors.black.withOpacity(0.6),
+                  color: Colors.black.withValues(alpha: 0.6),
                   child: BackdropFilter(
                     filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
                     child: Container(color: Colors.transparent),
@@ -68,21 +69,23 @@ class _GiftFloatState extends State<GiftFloat> with SingleTickerProviderStateMix
                 ),
               ),
             ),
-            
+
             // Sliding Container
             Align(
               alignment: Alignment.bottomCenter,
               child: SlideTransition(
                 position: _slide,
-                child: SizedBox(
-                  height: MediaQuery.of(context).size.height * 0.85,
-                  child: GiftContainer(
-                    state: widget.state,
-                    receiverId: widget.state.targetProfileId ?? '',
-                    postId: widget.state.listingId,
-                    contextType: widget.state.giftContextType ?? (widget.state.listingId != null ? 'listing' : 'creator_post'),
-                    onDismiss: _dismiss,
-                  ),
+                child: GiftContainer(
+                  state: widget.state,
+                  receiverId: widget.state.targetProfileId ?? '',
+                  receiverName: widget.state.giftReceiverName,
+                  postId: widget.state.listingId,
+                  contextType:
+                      widget.state.giftContextType ??
+                      (widget.state.listingId != null
+                          ? 'listing'
+                          : 'creator_post'),
+                  onDismiss: _dismiss,
                 ),
               ),
             ),
