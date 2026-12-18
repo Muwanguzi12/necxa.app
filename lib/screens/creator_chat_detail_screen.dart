@@ -5,6 +5,7 @@ import '../theme.dart';
 import '../app_state.dart';
 import '../models/chat_models.dart';
 import '../widgets/follow_sync_button.dart';
+import '../widgets/live_gift_sheet.dart';
 
 class CreatorChatDetailScreen extends StatefulWidget {
   final AppState state;
@@ -58,6 +59,21 @@ class _CreatorChatDetailScreenState extends State<CreatorChatDetailScreen> {
                 compact: true,
               ),
             ),
+          if (!(room?.isSupport ?? false) &&
+              (room?.otherPartyId ?? '').isNotEmpty &&
+              room?.otherPartyId != s.user?.id)
+            IconButton(
+              icon: const Icon(
+                Icons.card_giftcard_rounded,
+                color: Colors.amberAccent,
+              ),
+              tooltip: 'Send Gift',
+              onPressed: () => LiveGiftPickerSheet.showForChatRoom(
+                context,
+                s,
+                room,
+              ),
+            ),
           if (room?.metadata?['interaction_context'] == 'vendor')
             IconButton(
               icon: const Icon(
@@ -102,7 +118,7 @@ class _CreatorChatDetailScreenState extends State<CreatorChatDetailScreen> {
                 Text(
                   room?.metadata?['interaction_context'] == 'vendor'
                       ? 'VENDOR / SHOP INTERACTION'
-                      : 'SOCIAL / CREATOR INTERACTION',
+                      : 'SOCIAL',
                   style: syne(
                     sz: 9,
                     c: room?.metadata?['interaction_context'] == 'vendor'

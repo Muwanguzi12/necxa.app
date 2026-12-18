@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'sound_hub_screen.dart';
 import 'live_studio_screen.dart';
 import '../models/music_models.dart';
+import '../models/user_persona_model.dart';
 import '../widgets/checkout_overlay.dart';
 import '../widgets/necxa_experience_sheet.dart';
 import '../widgets/follow_sync_button.dart';
@@ -25,58 +26,16 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../services/commerce_service.dart';
 import '../services/screen_wakelock_service.dart';
 import '../utils/content_sanitizer.dart';
+import '../utils/product_thumbnail.dart';
 
-String? _extractListingImageUrl(dynamic value) {
-  if (value == null) return null;
-  if (value is String) return value.trim().isEmpty ? null : value.trim();
-  if (value is Map) {
-    for (final key in [
-      'url',
-      'image_url',
-      'thumbnail_url',
-      'media_url',
-      'path',
-    ]) {
-      final url = _extractListingImageUrl(value[key]);
-      if (url != null) return url;
-    }
-  }
-  return null;
-}
+String? _extractListingImageUrl(dynamic value) =>
+    extractListingImageUrl(value);
 
-List<String> _listingPhotoUrls(dynamic rawPhotos) {
-  dynamic value = rawPhotos;
-  if (value is String && value.isNotEmpty) {
-    try {
-      value = jsonDecode(value);
-    } catch (_) {
-      final url = _extractListingImageUrl(value);
-      return url == null ? [] : [url];
-    }
-  }
-  if (value is List) {
-    return value
-        .map(_extractListingImageUrl)
-        .whereType<String>()
-        .where((url) => url.isNotEmpty)
-        .toList();
-  }
-  final url = _extractListingImageUrl(value);
-  return url == null ? [] : [url];
-}
+List<String> _listingPhotoUrls(dynamic rawPhotos) =>
+    listingPhotoUrls(rawPhotos);
 
-String? _primaryListingImageUrl(Map<String, dynamic> listing) {
-  final photos = _listingPhotoUrls(
-    listing['miniature_photos'] ??
-        listing['photos'] ??
-        listing['listing_photos'],
-  );
-  if (photos.isNotEmpty) return photos.first;
-  return _extractListingImageUrl(listing['thumbnail_url']) ??
-      _extractListingImageUrl(listing['image_url']) ??
-      _extractListingImageUrl(listing['media_url']) ??
-      _extractListingImageUrl(listing['film_hub_content']);
-}
+String? _primaryListingImageUrl(Map<String, dynamic> listing) =>
+    resolveProductThumbnailUrl(listing);
 
 int communityDestinationTabIndex(String? destination) =>
     destination == 'shop' ? 1 : 0;
@@ -418,6 +377,15 @@ class _CommunityScreenState extends State<CommunityScreen> {
                                     itemCount: items.length,
                                     onPageChanged: (index) {
                                       _currentPageIndex = index;
+                                      if (index >= 0 && index < items.length) {
+                                        unawaited(
+                                          widget.state.persona
+                                              .recordPostOrListingInteraction(
+                                                items[index],
+                                                PersonaEventType.watchShort,
+                                              ),
+                                        );
+                                      }
                                       widget.state.social.smartLoadEngagement(
                                         items,
                                         index,
@@ -2628,6 +2596,12 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
                       widget.state.social.notifySocialEvent(
                         'share',
                         widget.post['id'],
+                      );
+                      unawaited(
+                        widget.state.persona.recordPostOrListingInteraction(
+                          widget.post,
+                          PersonaEventType.share,
+                        ),
                       );
                     },
                   ),

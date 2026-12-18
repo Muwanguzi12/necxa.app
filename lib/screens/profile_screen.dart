@@ -938,50 +938,144 @@ class _ProfileScreenState extends State<ProfileScreen>
   Widget _buildTabContent() {
     if (_showDetails) {
       return SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              const _DetailRow(
-                icon: Icons.location_on_outlined,
-                label: 'Location',
-                value: 'Kampala, Uganda',
+        child: ListenableBuilder(
+          listenable: widget.state.persona,
+          builder: (context, _) {
+            final persona = widget.state.persona.profile;
+            final profileDistrict =
+                widget.state.myProfile?['district']?.toString().trim() ?? '';
+            final locationValue = profileDistrict.isNotEmpty
+                ? profileDistrict
+                : (persona.primaryLocation ?? 'Kampala, Uganda');
+            final languagesValue = persona.languages.isNotEmpty
+                ? persona.languages.map((e) => e.label).join(', ')
+                : 'English';
+            final interestsValue = persona.interests.isNotEmpty
+                ? persona.interests.take(4).map((e) => e.label).join(', ')
+                : 'Learning from your activity...';
+            final passionsValue = persona.passions.isNotEmpty
+                ? persona.passions.take(3).map((e) => e.label).join(', ')
+                : 'Emerging';
+            final characterValue = persona.characters.isNotEmpty
+                ? persona.characters.take(3).map((e) => e.label).join(', ')
+                : 'Developing';
+
+            return Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _DetailRow(
+                    icon: Icons.location_on_outlined,
+                    label: 'Location',
+                    value: locationValue,
+                  ),
+                  _DetailRow(
+                    icon: Icons.translate_rounded,
+                    label: 'Languages',
+                    value: languagesValue,
+                  ),
+                  _DetailRow(
+                    icon: Icons.auto_awesome_outlined,
+                    label: 'Interests',
+                    value: interestsValue,
+                  ),
+                  _DetailRow(
+                    icon: Icons.local_fire_department_outlined,
+                    label: 'Passions',
+                    value: passionsValue,
+                  ),
+                  _DetailRow(
+                    icon: Icons.psychology_outlined,
+                    label: 'Character',
+                    value: characterValue,
+                  ),
+                  if (persona.allowSensitiveInference &&
+                      persona.religions.isNotEmpty)
+                    _DetailRow(
+                      icon: Icons.volunteer_activism_outlined,
+                      label: 'Faith / Religion',
+                      value: persona.religions.map((e) => e.label).join(', '),
+                    ),
+                  const _DetailRow(
+                    icon: Icons.shield_moon_outlined,
+                    label: 'Member Level',
+                    value: 'Trusted Member',
+                  ),
+                  const _DetailRow(
+                    icon: Icons.sync_problem_outlined,
+                    label: 'Status',
+                    value: 'Active',
+                    statusColor: C.green,
+                  ),
+                  if (widget.state.isDriver)
+                    _DetailRow(
+                      icon: Icons.local_shipping_outlined,
+                      label: 'Driver Status',
+                      value: widget.state.currentDriverProfile?.isVerified == true
+                          ? 'Verified'
+                          : 'Pending',
+                      statusColor:
+                          widget.state.currentDriverProfile?.isVerified == true
+                          ? C.green
+                          : Colors.orange,
+                    ),
+                  const _DetailRow(
+                    icon: Icons.currency_exchange_outlined,
+                    label: 'Currency',
+                    value: 'UGX (Shilling)',
+                  ),
+                  const _DetailRow(
+                    icon: Icons.security_outlined,
+                    label: 'Security',
+                    value: 'Biometrics On',
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: C.brand,
+                    title: Text(
+                      'Personalized Discovery',
+                      style: syne(sz: 13, w: FontWeight.bold, c: C.text),
+                    ),
+                    subtitle: Text(
+                      'Adapt feed & shop ranking from your interests, languages, and activity.',
+                      style: dm(sz: 11, c: C.dim),
+                    ),
+                    value: persona.allowPersonalization,
+                    onChanged: (val) =>
+                        widget.state.persona.setAllowPersonalization(val),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: C.brand,
+                    title: Text(
+                      'Faith & Cultural Insights',
+                      style: syne(sz: 13, w: FontWeight.bold, c: C.text),
+                    ),
+                    subtitle: Text(
+                      'Allow inferring faith/religious context from shared posts & bio.',
+                      style: dm(sz: 11, c: C.dim),
+                    ),
+                    value: persona.allowSensitiveInference,
+                    onChanged: (val) =>
+                        widget.state.persona.setAllowSensitiveInference(val),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () => widget.state.persona.resetPersona(),
+                      icon: Icon(Icons.restart_alt, size: 16, color: C.dim),
+                      label: Text(
+                        'Reset Learned Insights',
+                        style: dm(sz: 12, c: C.dim),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const _DetailRow(
-                icon: Icons.shield_moon_outlined,
-                label: 'Member Level',
-                value: 'Trusted Member',
-              ),
-              const _DetailRow(
-                icon: Icons.sync_problem_outlined,
-                label: 'Status',
-                value: 'Active',
-                statusColor: C.green,
-              ),
-              if (widget.state.isDriver)
-                _DetailRow(
-                  icon: Icons.local_shipping_outlined,
-                  label: 'Driver Status',
-                  value: widget.state.currentDriverProfile?.isVerified == true
-                      ? 'Verified'
-                      : 'Pending',
-                  statusColor:
-                      widget.state.currentDriverProfile?.isVerified == true
-                      ? C.green
-                      : Colors.orange,
-                ),
-              const _DetailRow(
-                icon: Icons.currency_exchange_outlined,
-                label: 'Currency',
-                value: 'UGX (Shilling)',
-              ),
-              const _DetailRow(
-                icon: Icons.security_outlined,
-                label: 'Security',
-                value: 'Biometrics On',
-              ),
-            ],
-          ),
+            );
+          },
         ),
       );
     }

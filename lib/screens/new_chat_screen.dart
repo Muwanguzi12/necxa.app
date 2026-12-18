@@ -12,6 +12,7 @@ import '../theme.dart';
 import '../app_state.dart';
 import '../models/chat_models.dart';
 import '../utils/error_handler.dart';
+import '../widgets/live_gift_sheet.dart';
 
 class NewChatScreen extends StatefulWidget {
   final AppState state;
@@ -25,7 +26,7 @@ class _NewChatScreenState extends State<NewChatScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabs;
   final TextEditingController _emailCtrl = TextEditingController();
-  final _supabase = Supabase.instance.client;
+  SupabaseClient get _supabase => Supabase.instance.client;
 
   // Email search state
   bool _emailSearching = false;
@@ -411,8 +412,28 @@ class _NewChatScreenState extends State<NewChatScreen>
                       ),
                     ),
                   ),
-                  trailing: isUnread
-                      ? Container(
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!room.isSupport &&
+                          (room.otherPartyId ?? '').isNotEmpty &&
+                          room.otherPartyId != widget.state.user?.id)
+                        IconButton(
+                          tooltip: 'Send Gift',
+                          onPressed: () => LiveGiftPickerSheet.showForChatRoom(
+                            context,
+                            widget.state,
+                            room,
+                          ),
+                          icon: const Icon(
+                            Icons.card_giftcard_rounded,
+                            color: Colors.amberAccent,
+                            size: 20,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (isUnread)
+                        Container(
                           padding: const EdgeInsets.all(8),
                           decoration: const BoxDecoration(
                             color: C.red,
@@ -427,11 +448,14 @@ class _NewChatScreenState extends State<NewChatScreen>
                             ),
                           ),
                         )
-                      : Icon(
+                      else
+                        Icon(
                           Icons.arrow_forward_ios,
                           size: 14,
                           color: C.dim,
                         ),
+                    ],
+                  ),
                   onTap: () async {
                     widget.state.activeConversation = room;
                     await widget.state.fetchMessages(room.id);

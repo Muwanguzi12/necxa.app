@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import '../app_state.dart';
 import '../services/commerce_service.dart';
 import '../services/local_db_service.dart';
 import '../theme.dart';
+import '../utils/product_thumbnail.dart';
 
 class VendorDashboardScreen extends StatefulWidget {
   const VendorDashboardScreen({super.key, required this.state});
@@ -24,6 +26,7 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
   CommerceDashboardData? _dashboard;
   List<CommerceOrder> _orders = const [];
   List<Map<String, dynamic>> _reviews = const [];
+  Map<String, String> _shopThumbnails = const {};
   bool _loading = true;
   bool _ordersRefreshing = false;
   bool _reviewsRefreshing = false;
@@ -101,10 +104,41 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
         _reviews = results[2] as List<Map<String, dynamic>>;
         _loading = false;
       });
+      unawaited(_hydrateShopThumbnails());
     } catch (_) {
       // A damaged local row must never prevent a clean network recovery.
     }
     await _refreshDashboard();
+  }
+
+  Future<void> _hydrateShopThumbnails() async {
+    final listings = _dashboard?.listings ?? const <Map<String, dynamic>>[];
+    final ids = <String>{
+      for (final listing in listings)
+        if ((listing['id']?.toString().trim() ?? '').isNotEmpty)
+          listing['id'].toString().trim(),
+      for (final order in _orders)
+        if (order.listingId.trim().isNotEmpty) order.listingId.trim(),
+    };
+    if (ids.isEmpty) return;
+    final resolved = await _commerce.resolveThumbnailsByListingIds(
+      ids,
+      inlineListings: listings,
+    );
+    if (!mounted || resolved.isEmpty) return;
+    setState(() {
+      _shopThumbnails = {..._shopThumbnails, ...resolved};
+    });
+  }
+
+  String? _resolvedListingThumbnail(Map<String, dynamic> listing) {
+    final id = listing['id']?.toString().trim() ?? '';
+    return _shopThumbnails[id] ?? resolveProductThumbnailUrl(listing);
+  }
+
+  String? _resolvedOrderThumbnail(CommerceOrder order) {
+    return _shopThumbnails[order.listingId.trim()] ??
+        order.resolvedThumbnailUrl;
   }
 
   Future<void> _refreshDashboard() async {
@@ -136,6 +170,7 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
         _orders = _mergeOrders(_orders, dashboard.recentOrders);
         _error = null;
       });
+      unawaited(_hydrateShopThumbnails());
     } catch (error) {
       if (!mounted) return;
       if (_dashboard == null) {
@@ -173,6 +208,7 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
         ),
       ]);
       if (mounted) setState(() => _orders = merged);
+      unawaited(_hydrateShopThumbnails());
     } catch (error) {
       _showError(error);
     } finally {
@@ -442,7 +478,7 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
           padding: const EdgeInsets.all(14),
           child: Row(
             children: [
-              _ProductImage(url: order.productMediaUrl),
+              _ProductImage(url: _resolvedOrderThumbnail(order)),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -865,7 +901,7 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
     final stock = (listing['stock_count'] as num?)?.round() ?? 0;
     final status = listing['status']?.toString() ?? 'active';
     final isActive = status == 'active';
-    final mediaUrl = listing['media_url']?.toString();
+    final mediaUrl = _resolvedListingThumbnail(listing);
     final working = _workingId == id;
 
     final isOut = stock == 0 || !isActive;
@@ -2017,12 +2053,25 @@ class _VendorDashboardScreenState extends State<VendorDashboardScreen>
               children: [
                 Center(child: Container(width: 36, height: 4, color: C.border)),
                 const SizedBox(height: 18),
-                Text(
-                  order.productTitle,
-                  style: syne(sz: 18, w: FontWeight.w800),
+                Row(
+                  children: [
+                    _ProductImage(url: _resolvedOrderThumbnail(order)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            order.productTitle,
+                            style: syne(sz: 18, w: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(order.orderNumber, style: dm(c: C.sub)),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(order.orderNumber, style: dm(c: C.sub)),
                 const SizedBox(height: 18),
                 _DetailLine(label: 'Status', value: _statusText(order.status)),
                 _DetailLine(

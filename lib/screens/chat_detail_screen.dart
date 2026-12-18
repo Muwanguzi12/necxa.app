@@ -12,6 +12,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:async';
 import '../widgets/follow_sync_button.dart';
+import '../widgets/live_gift_sheet.dart';
 
 class ChatDetailScreen extends StatefulWidget {
   final AppState state;
@@ -189,6 +190,21 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                   state: s,
                   targetUserId: conv.otherPartyId!,
                   compact: true,
+                ),
+              ),
+            if (!conv.isSupport &&
+                (conv.otherPartyId ?? '').isNotEmpty &&
+                conv.otherPartyId != s.user?.id)
+              IconButton(
+                icon: const Icon(
+                  Icons.card_giftcard_rounded,
+                  color: Colors.amberAccent,
+                ),
+                tooltip: 'Send Gift',
+                onPressed: () => LiveGiftPickerSheet.showForChatRoom(
+                  context,
+                  s,
+                  conv,
                 ),
               ),
             IconButton(

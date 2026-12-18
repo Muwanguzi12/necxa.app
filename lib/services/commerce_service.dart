@@ -1,4 +1,7 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'finance_backend.dart';
+import 'local_db_service.dart';
+import '../utils/product_thumbnail.dart';
 
 class CommerceDashboardData {
   const CommerceDashboardData({
@@ -173,6 +176,7 @@ class CommerceOrder {
     required this.listingId,
     required this.productTitle,
     required this.productMediaUrl,
+    this.productThumbnail,
     required this.quantity,
     required this.unitPriceUgx,
     required this.deliveryFeeUgx,
@@ -192,34 +196,45 @@ class CommerceOrder {
     this.updatedAt,
   });
 
-  factory CommerceOrder.fromJson(Map<String, dynamic> json) => CommerceOrder(
-    id: json['id']?.toString() ?? '',
-    orderNumber: json['order_number']?.toString() ?? 'Order',
-    buyerId: json['buyer_id']?.toString() ?? '',
-    sellerId: json['seller_id']?.toString() ?? '',
-    listingId: json['listing_id']?.toString() ?? '',
-    productTitle: json['product_title']?.toString() ?? 'Product',
-    productMediaUrl: json['product_media_url']?.toString(),
-    quantity: _integer(json['quantity']),
-    unitPriceUgx: _integer(json['unit_price_ugx']),
-    deliveryFeeUgx: _integer(json['delivery_fee_ugx']),
-    totalUgx: _integer(json['total_ugx']),
-    status: json['status']?.toString() ?? 'pending',
-    paymentStatus: json['payment_status']?.toString() ?? 'PENDING',
-    settlementStatus: json['settlement_status']?.toString() ?? 'pending',
-    deliveryAddress: json['delivery_address']?.toString() ?? '',
-    createdAt:
-        DateTime.tryParse(json['created_at']?.toString() ?? '') ??
-        DateTime.now(),
-    delivery: _map(json['delivery']),
-    buyer: _map(json['buyer']),
-    seller: _map(json['seller']),
-    driver: _map(json['driver']),
-    settlements: _maps(json['settlements']),
-    pickupCode: json['pickupCode']?.toString(),
-    deliveryCode: json['deliveryCode']?.toString(),
-    updatedAt: DateTime.tryParse(json['updated_at']?.toString() ?? ''),
-  );
+  factory CommerceOrder.fromJson(Map<String, dynamic> json) {
+    final metadata = _map(json['metadata']) ?? const {};
+    final rawMediaUrl =
+        json['product_media_url']?.toString() ??
+        metadata['product_media_url']?.toString();
+    final resolvedThumb =
+        resolveProductThumbnailUrl(json, fallbackMediaUrl: rawMediaUrl) ??
+        resolveProductThumbnailUrl(metadata, fallbackMediaUrl: rawMediaUrl);
+
+    return CommerceOrder(
+      id: json['id']?.toString() ?? '',
+      orderNumber: json['order_number']?.toString() ?? 'Order',
+      buyerId: json['buyer_id']?.toString() ?? '',
+      sellerId: json['seller_id']?.toString() ?? '',
+      listingId: json['listing_id']?.toString() ?? '',
+      productTitle: json['product_title']?.toString() ?? 'Product',
+      productMediaUrl: rawMediaUrl ?? resolvedThumb,
+      productThumbnail: resolvedThumb,
+      quantity: _integer(json['quantity']),
+      unitPriceUgx: _integer(json['unit_price_ugx']),
+      deliveryFeeUgx: _integer(json['delivery_fee_ugx']),
+      totalUgx: _integer(json['total_ugx']),
+      status: json['status']?.toString() ?? 'pending',
+      paymentStatus: json['payment_status']?.toString() ?? 'PENDING',
+      settlementStatus: json['settlement_status']?.toString() ?? 'pending',
+      deliveryAddress: json['delivery_address']?.toString() ?? '',
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      delivery: _map(json['delivery']),
+      buyer: _map(json['buyer']),
+      seller: _map(json['seller']),
+      driver: _map(json['driver']),
+      settlements: _maps(json['settlements']),
+      pickupCode: json['pickupCode']?.toString(),
+      deliveryCode: json['deliveryCode']?.toString(),
+      updatedAt: DateTime.tryParse(json['updated_at']?.toString() ?? ''),
+    );
+  }
 
   final String id;
   final String orderNumber;
@@ -228,6 +243,7 @@ class CommerceOrder {
   final String listingId;
   final String productTitle;
   final String? productMediaUrl;
+  final String? productThumbnail;
   final int quantity;
   final int unitPriceUgx;
   final int deliveryFeeUgx;
@@ -246,6 +262,45 @@ class CommerceOrder {
   final String? deliveryCode;
   final DateTime? updatedAt;
 
+  String? get resolvedThumbnailUrl => resolveProductThumbnailUrl({
+    'product_thumbnail': productThumbnail,
+    'product_media_url': productMediaUrl,
+  });
+
+  CommerceOrder copyWithThumbnail(String? thumbnailUrl) {
+    if (thumbnailUrl == null || thumbnailUrl.isEmpty) return this;
+    return CommerceOrder(
+      id: id,
+      orderNumber: orderNumber,
+      buyerId: buyerId,
+      sellerId: sellerId,
+      listingId: listingId,
+      productTitle: productTitle,
+      productMediaUrl:
+          (productMediaUrl == null || isVideoMediaUrl(productMediaUrl))
+          ? thumbnailUrl
+          : productMediaUrl,
+      productThumbnail: thumbnailUrl,
+      quantity: quantity,
+      unitPriceUgx: unitPriceUgx,
+      deliveryFeeUgx: deliveryFeeUgx,
+      totalUgx: totalUgx,
+      status: status,
+      paymentStatus: paymentStatus,
+      settlementStatus: settlementStatus,
+      deliveryAddress: deliveryAddress,
+      createdAt: createdAt,
+      delivery: delivery,
+      buyer: buyer,
+      seller: seller,
+      driver: driver,
+      settlements: settlements,
+      pickupCode: pickupCode,
+      deliveryCode: deliveryCode,
+      updatedAt: updatedAt,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'order_number': orderNumber,
@@ -254,6 +309,7 @@ class CommerceOrder {
     'listing_id': listingId,
     'product_title': productTitle,
     'product_media_url': productMediaUrl,
+    if (productThumbnail != null) 'product_thumbnail': productThumbnail,
     'quantity': quantity,
     'unit_price_ugx': unitPriceUgx,
     'delivery_fee_ugx': deliveryFeeUgx,
@@ -488,6 +544,103 @@ class CommerceService {
       body: {if (listingId != null) 'listingId': listingId},
     );
     return _maps(response['events']);
+  }
+
+  static final Map<String, String> _thumbnailCache = {};
+
+  /// Resolves Shop image thumbnails for [listingIds], consulting inline Shop
+  /// records, the local SQLite Shop cache, and SP1 Supabase `listings`.
+  Future<Map<String, String>> resolveThumbnailsByListingIds(
+    Iterable<String> listingIds, {
+    List<Map<String, dynamic>> inlineListings = const [],
+  }) async {
+    final resolved = <String, String>{};
+    final targetIds = listingIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    if (targetIds.isEmpty) return resolved;
+
+    for (final listing in inlineListings) {
+      final id = listing['id']?.toString().trim() ?? '';
+      if (id.isEmpty) continue;
+      final thumb = resolveProductThumbnailUrl(listing);
+      if (thumb != null) {
+        _thumbnailCache[id] = thumb;
+        if (targetIds.contains(id)) resolved[id] = thumb;
+      }
+    }
+
+    for (final id in targetIds) {
+      final cached = _thumbnailCache[id];
+      if (cached != null) resolved[id] = cached;
+    }
+
+    var missing = targetIds.difference(resolved.keys.toSet());
+    if (missing.isEmpty) return resolved;
+
+    try {
+      final localListings = await LocalDbService().getCachedListings(limit: 300);
+      for (final listing in localListings) {
+        final id = listing['id']?.toString().trim() ?? '';
+        if (id.isEmpty) continue;
+        final thumb = resolveProductThumbnailUrl(listing);
+        if (thumb != null) {
+          _thumbnailCache[id] = thumb;
+          if (targetIds.contains(id)) resolved[id] = thumb;
+        }
+      }
+    } catch (_) {}
+
+    missing = targetIds.difference(resolved.keys.toSet());
+    if (missing.isEmpty) return resolved;
+
+    try {
+      final rows = await Supabase.instance.client
+          .from('listings')
+          .select('id, thumbnail_url, image_url, media_url, photos')
+          .inFilter('id', missing.toList());
+      for (final raw in List<dynamic>.from(rows as List)) {
+        final listing = _map(raw);
+        if (listing == null) continue;
+        final id = listing['id']?.toString().trim() ?? '';
+        if (id.isEmpty) continue;
+        final thumb = resolveProductThumbnailUrl(listing);
+        if (thumb != null) {
+          _thumbnailCache[id] = thumb;
+          resolved[id] = thumb;
+        }
+      }
+    } catch (_) {}
+
+    return resolved;
+  }
+
+  List<Map<String, dynamic>> applyThumbnailsToListings(
+    List<Map<String, dynamic>> listings,
+    Map<String, String> thumbnailsById,
+  ) {
+    return listings.map((listing) {
+      final id = listing['id']?.toString().trim() ?? '';
+      final thumb = thumbnailsById[id] ?? resolveProductThumbnailUrl(listing);
+      if (thumb == null || thumb.isEmpty) return listing;
+      return {
+        ...listing,
+        'thumbnail_url': thumb,
+        'product_thumbnail': thumb,
+      };
+    }).toList();
+  }
+
+  List<CommerceOrder> applyThumbnailsToOrders(
+    List<CommerceOrder> orders,
+    Map<String, String> thumbnailsById,
+  ) {
+    return orders.map((order) {
+      final thumb =
+          thumbnailsById[order.listingId.trim()] ?? order.resolvedThumbnailUrl;
+      return order.copyWithThumbnail(thumb);
+    }).toList();
   }
 }
 

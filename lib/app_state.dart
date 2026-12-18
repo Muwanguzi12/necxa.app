@@ -20,7 +20,9 @@ import 'models/chat_models.dart';
 import 'models/booking_models.dart';
 import 'models/transport_models.dart';
 import 'models/notification_model.dart';
+import 'models/user_persona_model.dart';
 import 'services/audio_service.dart';
+import 'services/user_persona_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -452,6 +454,7 @@ class AppState extends ChangeNotifier {
   final FinanceLiquidationService liquidation = FinanceLiquidationService();
   final ContactDiscoveryService discovery =
       ContactDiscoveryService(); // Restored Member
+  final UserPersonaService persona = UserPersonaService();
 
   AppState() {
     if (!kIsWeb) {
@@ -494,6 +497,7 @@ class AppState extends ChangeNotifier {
   Future<void> _preWarmApp() async {
     // 1. Theme and Core (Critical for first frame visual stability)
     await loadThemeMode();
+    unawaited(persona.initializeForUser(user?.id));
 
     // 2. Pre-warm Social Cache (Zero-latency Feed/Shop retrieval from SQLite)
     // We don't await this so we don't block the constructor's return
@@ -755,6 +759,9 @@ class AppState extends ChangeNotifier {
       if (normalizedAvatar != null) 'avatar_url': normalizedAvatar,
       if (financeSnapshot != null) 'finance': financeSnapshot,
     };
+    if (myProfile != null) {
+      unawaited(persona.syncFromProfile(Profile.fromMap(myProfile!)));
+    }
     notify();
     unawaited(syncProfile(user!.id));
   }
@@ -3328,6 +3335,14 @@ class AppState extends ChangeNotifier {
 
     currentMessages.add(optimisticMsg);
     await localDb.saveMessages([optimisticMsg]);
+    if (msg.trim().isNotEmpty) {
+      unawaited(
+        persona.recordInteraction(
+          event: PersonaEventType.chatMessage,
+          text: msg,
+        ),
+      );
+    }
     notify();
 
     // 3. ☁️ BACKGROUND UPLOAD (if needed — SKIP for voice notes, zero egress)

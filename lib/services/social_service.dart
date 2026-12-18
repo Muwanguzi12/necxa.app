@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../app_state.dart';
+import '../models/user_persona_model.dart';
 import '../utils/necxa_user.dart';
 import 'local_db_service.dart';
 
@@ -175,7 +176,7 @@ class SocialService {
       _lazyFeedSync(userId, limit);
     }
 
-    return _feedCache;
+    return state.persona.rankFeedItems(_feedCache);
   }
 
   /// Web-safe feed fetch — queries Supabase PostgREST directly, no SQLite.
@@ -189,7 +190,7 @@ class SocialService {
         _feedCache.isNotEmpty &&
         _feedLastSync != null &&
         now.difference(_feedLastSync!) < _feedCooldown) {
-      return _feedCache;
+      return state.persona.rankFeedItems(_feedCache);
     }
     try {
       final rows = List<Map<String, dynamic>>.from(
@@ -209,10 +210,10 @@ class SocialService {
       _feedCache = rows;
       _feedLastSync = now;
       state.notify();
-      return _feedCache;
+      return state.persona.rankFeedItems(_feedCache);
     } catch (e) {
       debugPrint('[SocialService] Web fetchPosts error: $e');
-      return _feedCache; // return whatever is in memory
+      return state.persona.rankFeedItems(_feedCache); // return whatever is in memory
     }
   }
 
@@ -564,9 +565,10 @@ class SocialService {
       _lazyShopSync(category: category, limit: limit, force: forceRefresh);
     }
 
-    return category == null
+    final listings = category == null
         ? _shopCache
         : await localDb.getCachedListings(limit: limit, category: category);
+    return state.persona.rankFeedItems(listings);
   }
 
   /// Web-safe shop listings fetch — queries Supabase PostgREST directly.
@@ -581,7 +583,7 @@ class SocialService {
         _shopLastSync != null &&
         category == null &&
         now.difference(_shopLastSync!) < _shopCooldown) {
-      return _shopCache;
+      return state.persona.rankFeedItems(_shopCache);
     }
     try {
       var query = client
@@ -604,10 +606,10 @@ class SocialService {
         _shopLastSync = now;
       }
       state.notify();
-      return rows;
+      return state.persona.rankFeedItems(rows);
     } catch (e) {
       debugPrint('[SocialService] Web fetchListings error: $e');
-      return _shopCache;
+      return state.persona.rankFeedItems(_shopCache);
     }
   }
 
@@ -714,6 +716,16 @@ class SocialService {
     double? maxPrice,
     String? category,
   }) async {
+    final trimmedQuery = query.trim();
+    if (trimmedQuery.isNotEmpty || (category ?? '').trim().isNotEmpty) {
+      unawaited(
+        state.persona.recordInteraction(
+          event: PersonaEventType.search,
+          text: '$trimmedQuery ${(tags ?? const []).join(' ')}',
+          explicitCategory: category,
+        ),
+      );
+    }
     if (!await _isOnline()) return [];
 
     try {
@@ -1034,6 +1046,12 @@ class SocialService {
         // 🛡️ IMMEDIATE LOCAL PERSISTENCE
         final localDb = LocalDbService();
         await localDb.saveCommunityPosts([savedPost]);
+        unawaited(
+          state.persona.recordPostOrListingInteraction(
+            savedPost,
+            PersonaEventType.postCreated,
+          ),
+        );
 
         debugPrint('🎬 SocialService: New post persisted locally.');
         state.notify(); // 🚀 Trigger UI update
@@ -1105,6 +1123,20 @@ class SocialService {
     }
   }
 
+  Map<String, dynamic>? _findCachedEntity(String id, {String? fallbackId}) {
+    for (final post in _feedCache) {
+      final pid = (post['id'] ?? post['post_id'])?.toString();
+      if (pid == id || (fallbackId != null && pid == fallbackId)) return post;
+    }
+    for (final listing in _shopCache) {
+      final lid = (listing['id'] ?? listing['listing_id'])?.toString();
+      if (lid == id || (fallbackId != null && lid == fallbackId)) {
+        return listing;
+      }
+    }
+    return null;
+  }
+
   Future<void> toggleReaction(
     String postId, {
     String targetType = 'post',
@@ -1146,6 +1178,17 @@ class SocialService {
           column: 'comments_count',
         );
         final isLiked = responseData['liked'] == true;
+        if (isLiked) {
+          final entity = _findCachedEntity(cacheId, fallbackId: postId);
+          if (entity != null) {
+            unawaited(
+              state.persona.recordPostOrListingInteraction(
+                entity,
+                PersonaEventType.like,
+              ),
+            );
+          }
+        }
         await localDb.setCachedEngagement(
           localId: cacheId,
           isShop: isShopCache,
@@ -1231,6 +1274,19 @@ class SocialService {
         'local_comment_id': localCommentId,
         'idempotency_key': idempotencyKey,
       },
+    );
+    final entity = _findCachedEntity(cacheId, fallbackId: postId);
+    unawaited(
+      state.persona.recordInteraction(
+        event: PersonaEventType.comment,
+        text:
+            '$cleanContent ${entity?['title'] ?? ''} ${entity?['content'] ?? ''} ${entity?['description'] ?? ''}',
+        explicitCategory: entity?['category']?.toString(),
+        explicitDistrict: entity?['district']?.toString(),
+        creatorId:
+            entity?['author_id']?.toString() ??
+            entity?['user_id']?.toString(),
+      ),
     );
     state.notify();
     unawaited(syncPendingActions());
@@ -1700,6 +1756,12 @@ class SocialService {
     final relationship = Map<String, dynamic>.from(raw);
     if (relationship['following'] == true) {
       await notifySocialEvent('follow', targetUserId, targetType: 'profile');
+      unawaited(
+        state.persona.recordInteraction(
+          event: PersonaEventType.follow,
+          creatorId: targetUserId,
+        ),
+      );
     }
     return relationship;
   }
@@ -1773,6 +1835,15 @@ class SocialService {
 
   Future<void> hideContent(String targetId, String type) async {
     final userId = client.auth.currentUser?.id;
+    final hiddenEntity = _findCachedEntity(targetId);
+    if (hiddenEntity != null) {
+      unawaited(
+        state.persona.recordPostOrListingInteraction(
+          hiddenEntity,
+          PersonaEventType.notInterested,
+        ),
+      );
+    }
 
     // 1. Optimistic removal from in-memory feed and shop caches
     _feedCache.removeWhere(

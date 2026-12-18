@@ -1193,6 +1193,52 @@ serve(async (req) => {
     return financeListing as Record<string, unknown>;
   };
 
+  const isVideoMediaUrl = (value: unknown): boolean => {
+    if (typeof value !== "string") return false;
+    const path = value.trim().toLowerCase().split("?")[0];
+    return [".mp4", ".mov", ".m4v", ".webm", ".m3u8", ".avi", ".mkv"].some((ext) => path.endsWith(ext));
+  };
+
+  const resolveShopThumbnail = (
+    record: Record<string, unknown> | null | undefined,
+    fallback?: unknown,
+  ): string | null => {
+    if (!record) {
+      return typeof fallback === "string" && fallback.trim() && !isVideoMediaUrl(fallback)
+        ? fallback.trim()
+        : null;
+    }
+    const rawPhotos = record.miniature_photos ?? record.photos ?? record.listing_photos;
+    if (Array.isArray(rawPhotos)) {
+      for (const entry of rawPhotos) {
+        const candidate = typeof entry === "string"
+          ? entry
+          : (entry && typeof entry === "object"
+              ? ((entry as Record<string, unknown>).url ??
+                 (entry as Record<string, unknown>).thumbnail_url ??
+                 (entry as Record<string, unknown>).image_url ??
+                 (entry as Record<string, unknown>).media_url)
+              : null);
+        if (typeof candidate === "string" && candidate.trim() && !isVideoMediaUrl(candidate)) {
+          return candidate.trim();
+        }
+      }
+    }
+    for (const candidate of [
+      record.product_thumbnail,
+      record.thumbnail_url,
+      record.image_url,
+      record.product_media_url,
+      record.media_url,
+      fallback,
+    ]) {
+      if (typeof candidate === "string" && candidate.trim() && !isVideoMediaUrl(candidate)) {
+        return candidate.trim();
+      }
+    }
+    return null;
+  };
+
   const attachCommerceDetails = async (
     orders: Record<string, unknown>[],
     includeParticipantContact = false,
@@ -1207,11 +1253,12 @@ serve(async (req) => {
       listingIds.add(String(order.listing_id));
     }
 
-    const [{ data: deliveries }, { data: escrows }, { data: settlements }, { data: listings }] = await Promise.all([
+    const [{ data: deliveries }, { data: escrows }, { data: settlements }, { data: listings }, { data: sp1Listings }] = await Promise.all([
       supabase.from("commerce_delivery_jobs").select("*").in("order_id", orderIds),
       supabase.from("commerce_escrows").select("*").in("order_id", orderIds),
       supabase.from("commerce_settlements").select("*").in("order_id", orderIds),
       supabase.from("listings").select("id,title,media_url").in("id", [...listingIds]),
+      userSupabase.from("listings").select("id,title,thumbnail_url,image_url,media_url,photos").in("id", [...listingIds]),
     ]);
     for (const delivery of deliveries ?? []) {
       if (delivery.driver_id) participantIds.add(String(delivery.driver_id));
@@ -1227,14 +1274,27 @@ serve(async (req) => {
     const deliveryByOrder = new Map((deliveries ?? []).map((delivery) => [String(delivery.order_id), delivery]));
     const escrowByOrder = new Map((escrows ?? []).map((escrow) => [String(escrow.order_id), escrow]));
     const listingById = new Map((listings ?? []).map((listing) => [String(listing.id), listing]));
+    const sp1ListingById = new Map((sp1Listings ?? []).map((listing) => [String(listing.id), listing]));
 
     return orders.map((order) => {
       const metadata = (order.metadata ?? {}) as Record<string, unknown>;
-      const listing = listingById.get(String(order.listing_id));
+      const sp2Listing = listingById.get(String(order.listing_id)) as Record<string, unknown> | undefined;
+      const sp1Listing = sp1ListingById.get(String(order.listing_id)) as Record<string, unknown> | undefined;
+      const resolvedThumbnail =
+        resolveShopThumbnail(sp1Listing) ??
+        resolveShopThumbnail(order, metadata.product_thumbnail ?? metadata.product_media_url) ??
+        resolveShopThumbnail(sp2Listing);
+      const productMediaUrl =
+        resolvedThumbnail ??
+        order.product_media_url ??
+        metadata.product_media_url ??
+        sp2Listing?.media_url ??
+        null;
       return {
         ...order,
-        product_title: order.product_title ?? metadata.product_title ?? listing?.title ?? "Product",
-        product_media_url: order.product_media_url ?? metadata.product_media_url ?? listing?.media_url ?? null,
+        product_title: order.product_title ?? metadata.product_title ?? sp1Listing?.title ?? sp2Listing?.title ?? "Product",
+        product_media_url: productMediaUrl,
+        product_thumbnail: resolvedThumbnail,
         delivery: deliveryByOrder.get(String(order.id)) ?? null,
         escrow: escrowByOrder.get(String(order.id)) ?? null,
         settlements: (settlements ?? []).filter((settlement) => String(settlement.order_id) === String(order.id)),
@@ -1922,7 +1982,7 @@ serve(async (req) => {
       const listingOwnerFilter = `user_id.eq.${user.id},lister_id.eq.${user.id}`;
       let listingsQuery = userSupabase
         .from("listings")
-        .select("id, title, media_url, price, stock_count, status, sku, created_at, updated_at, is_property_listing, category")
+        .select("id, title, thumbnail_url, image_url, media_url, photos, price, stock_count, status, sku, created_at, updated_at, is_property_listing, category")
         .or(listingOwnerFilter)
         .or("is_property_listing.is.null,is_property_listing.eq.false")
         .order(updatedSince ? "updated_at" : "created_at", { ascending: false })
@@ -1960,7 +2020,12 @@ serve(async (req) => {
         return true;
       };
 
-      const inventoryListings = ((listingsResult.data ?? []) as Record<string, unknown>[]).filter(isProductListing);
+      const inventoryListings = ((listingsResult.data ?? []) as Record<string, unknown>[])
+        .filter(isProductListing)
+        .map((listing) => {
+          const thumb = resolveShopThumbnail(listing);
+          return thumb ? { ...listing, thumbnail_url: thumb, product_thumbnail: thumb } : listing;
+        });
       const activeProductCount = ((activeListingsResult.data ?? []) as Record<string, unknown>[]).filter(isProductListing).length;
       const lowStockProductCount = ((lowStockResult.data ?? []) as Record<string, unknown>[]).filter(isProductListing).length;
 

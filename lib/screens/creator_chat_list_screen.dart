@@ -7,6 +7,7 @@ import '../data.dart' show giftNotificationImageUrlFor;
 import '../models/chat_models.dart';
 import '../models/notification_model.dart';
 import '../widgets/follow_sync_button.dart';
+import '../widgets/live_gift_sheet.dart';
 
 class CreatorChatListScreen extends StatefulWidget {
   final AppState state;
@@ -484,6 +485,23 @@ class _CreatorChatTile extends StatelessWidget {
                 ],
               ),
             ),
+            if (!room.isSupport &&
+                (room.otherPartyId ?? '').isNotEmpty &&
+                room.otherPartyId != state.user?.id)
+              IconButton(
+                tooltip: 'Send Gift',
+                onPressed: () => LiveGiftPickerSheet.showForChatRoom(
+                  context,
+                  state,
+                  room,
+                ),
+                icon: const Icon(
+                  Icons.card_giftcard_rounded,
+                  color: Colors.amberAccent,
+                  size: 20,
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
             if (room.myUnread > 0)
               Container(
                 padding: const EdgeInsets.all(8),

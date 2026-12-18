@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../data.dart';
+import '../models/chat_models.dart';
+import '../models/user_persona_model.dart';
 import '../services/finance_gifting_service.dart';
 import '../services/sound_service.dart';
 import '../theme.dart';
@@ -9,7 +11,7 @@ import 'vault_buy_shards_overlay.dart';
 
 /// Unified Live & Community gifting sheet matching the working live gifting
 /// picker (Rose through Diamond) across Live Studio, Community feed/shop,
-/// Creator Hub, and Public Profile.
+/// Creator Hub, Public Profile, and Chat.
 class LiveGiftPickerSheet extends StatefulWidget {
   final AppState state;
   final String receiverId;
@@ -33,6 +35,51 @@ class LiveGiftPickerSheet extends StatefulWidget {
     required this.onDismiss,
     this.onGiftSent,
   });
+
+  static Future<void> showForChatRoom(
+    BuildContext context,
+    AppState state,
+    ChatRoom? room,
+  ) async {
+    final senderId = state.user?.id;
+    final receiverId = room?.otherPartyId.trim() ?? '';
+    if (senderId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Sign in before sending gifts.', style: dm())),
+      );
+      return;
+    }
+    if (room == null || room.isSupport || receiverId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Select a chat conversation to send a gift.', style: dm()),
+        ),
+      );
+      return;
+    }
+    if (senderId.toLowerCase() == receiverId.toLowerCase()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('You cannot send a gift to yourself.', style: dm()),
+        ),
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => LiveGiftPickerSheet(
+        state: state,
+        receiverId: receiverId,
+        receiverName: room.displayName,
+        contextType: 'direct',
+        contextId: room.id,
+        onDismiss: () => Navigator.pop(ctx),
+      ),
+    );
+  }
 
   @override
   State<LiveGiftPickerSheet> createState() => _LiveGiftPickerSheetState();
@@ -288,6 +335,13 @@ class _LiveGiftPickerSheetState extends State<LiveGiftPickerSheet> {
     _pendingGiftKey = null;
     _pendingIdempotencyKey = null;
     widget.state.recordSentGift(contextId: resolvedContext.contextId);
+    unawaited(
+      widget.state.persona.recordInteraction(
+        event: PersonaEventType.giftSent,
+        text: note,
+        creatorId: receiverId,
+      ),
+    );
     unawaited(widget.state.syncVault());
     widget.onGiftSent?.call(gift, result);
     if (!isLive) {

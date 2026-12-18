@@ -50,13 +50,30 @@ class _TransportScreenState extends State<TransportScreen> {
 
   String get _accountId => widget.state.user?.id ?? '';
 
+  Map<String, String> _shopThumbnails = const {};
+
+  Future<void> _hydrateBuyerOrderThumbnails(List<CommerceOrder> orders) async {
+    final ids = orders
+        .map((order) => order.listingId.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    if (ids.isEmpty) return;
+    final resolved = await _commerce.resolveThumbnailsByListingIds(ids);
+    if (!mounted || resolved.isEmpty) return;
+    setState(() {
+      _shopThumbnails = {..._shopThumbnails, ...resolved};
+    });
+  }
+
   Future<void> _hydrateBuyerCommerceOrders() async {
     if (_accountId.isEmpty) return;
     final cached = await _localDb.getCachedCommerceOrders(_accountId, 'buyer');
     if (!mounted || cached.isEmpty) return;
+    final orders = cached.map(CommerceOrder.fromJson).toList();
     setState(() {
-      _buyerCommerceOrders = cached.map(CommerceOrder.fromJson).toList();
+      _buyerCommerceOrders = orders;
     });
+    unawaited(_hydrateBuyerOrderThumbnails(orders));
   }
 
   Future<void> _syncBuyerCommerceOrders() async {
@@ -82,6 +99,7 @@ class _TransportScreenState extends State<TransportScreen> {
         _localDb.setSyncCursor(cursorKey, page.syncCursor ?? startedAt),
       ]);
       if (mounted) setState(() => _buyerCommerceOrders = merged);
+      unawaited(_hydrateBuyerOrderThumbnails(merged));
     } catch (_) {
       // Keep the last trusted local state visible when offline.
     } finally {
@@ -680,6 +698,9 @@ class _TransportScreenState extends State<TransportScreen> {
           ..._buyerCommerceOrders.map(
             (order) => _BuyerCommerceOrderCard(
               order: order,
+              thumbnailUrl:
+                  _shopThumbnails[order.listingId.trim()] ??
+                  order.resolvedThumbnailUrl,
               service: _commerce,
               appState: widget.state,
               onChanged: _syncBuyerCommerceOrders,
@@ -1085,12 +1106,14 @@ class _DriverCard extends StatelessWidget {
 class _BuyerCommerceOrderCard extends StatefulWidget {
   const _BuyerCommerceOrderCard({
     required this.order,
+    this.thumbnailUrl,
     required this.service,
     required this.appState,
     required this.onChanged,
   });
 
   final CommerceOrder order;
+  final String? thumbnailUrl;
   final CommerceService service;
   final AppState appState;
   final Future<void> Function() onChanged;
@@ -1102,6 +1125,9 @@ class _BuyerCommerceOrderCard extends StatefulWidget {
 
 class _BuyerCommerceOrderCardState extends State<_BuyerCommerceOrderCard> {
   bool _working = false;
+
+  String? get _effectiveThumbnail =>
+      widget.thumbnailUrl ?? widget.order.resolvedThumbnailUrl;
 
   String get _status {
     final deliveryStatus = widget.order.delivery?['status']?.toString();
@@ -1131,92 +1157,94 @@ class _BuyerCommerceOrderCardState extends State<_BuyerCommerceOrderCard> {
   };
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: C.card,
-    borderRadius: BorderRadius.circular(14),
-    child: InkWell(
+  Widget build(BuildContext context) {
+    final thumbUrl = _effectiveThumbnail;
+    return Material(
+      color: C.card,
       borderRadius: BorderRadius.circular(14),
-      onTap: _showTracking,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: C.border),
-        ),
-        child: Row(
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: SizedBox.square(
-                dimension: 54,
-                child:
-                    widget.order.productMediaUrl == null ||
-                        widget.order.productMediaUrl!.isEmpty
-                    ? Container(
-                        color: C.cardDk,
-                        child: const Icon(Icons.inventory_2_outlined),
-                      )
-                    : CachedNetworkImage(
-                        imageUrl: widget.order.productMediaUrl!,
-                        fit: BoxFit.cover,
-                        memCacheWidth: 180,
-                        memCacheHeight: 180,
-                        fadeInDuration: Duration.zero,
-                        errorWidget: (_, __, ___) =>
-                            const Icon(Icons.broken_image_outlined),
-                      ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.order.productTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: syne(sz: 13, w: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(widget.order.orderNumber, style: dm(sz: 10, c: C.dim)),
-                  const SizedBox(height: 7),
-                  Text(
-                    _status.replaceAll('_', ' ').toUpperCase(),
-                    style: dm(sz: 9, c: _statusColor, w: FontWeight.w800),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  ugx(widget.order.totalUgx.toDouble()),
-                  style: syne(sz: 11, w: FontWeight.w700),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: _showTracking,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: C.border),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: SizedBox.square(
+                  dimension: 54,
+                  child: thumbUrl == null || thumbUrl.isEmpty
+                      ? Container(
+                          color: C.cardDk,
+                          child: const Icon(Icons.inventory_2_outlined),
+                        )
+                      : CachedNetworkImage(
+                          imageUrl: thumbUrl,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 180,
+                          memCacheHeight: 180,
+                          fadeInDuration: Duration.zero,
+                          errorWidget: (_, __, ___) =>
+                              const Icon(Icons.broken_image_outlined),
+                        ),
                 ),
-                const SizedBox(height: 8),
-                Row(
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('TRACK', style: dm(sz: 9, c: C.brand)),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: C.brand,
+                    Text(
+                      widget.order.productTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: syne(sz: 13, w: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(widget.order.orderNumber, style: dm(sz: 10, c: C.dim)),
+                    const SizedBox(height: 7),
+                    Text(
+                      _status.replaceAll('_', ' ').toUpperCase(),
+                      style: dm(sz: 9, c: _statusColor, w: FontWeight.w800),
                     ),
                   ],
                 ),
-              ],
-            ),
-          ],
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    ugx(widget.order.totalUgx.toDouble()),
+                    style: syne(sz: 11, w: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Text('TRACK', style: dm(sz: 9, c: C.brand)),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: C.brand,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Future<void> _showTracking() async {
+    final thumbUrl = _effectiveThumbnail;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1243,12 +1271,44 @@ class _BuyerCommerceOrderCardState extends State<_BuyerCommerceOrderCard> {
                   ),
                 ),
                 const SizedBox(height: 18),
-                Text(
-                  'Track ${widget.order.orderNumber}',
-                  style: syne(sz: 17, w: FontWeight.w800),
+                Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox.square(
+                        dimension: 52,
+                        child: thumbUrl == null || thumbUrl.isEmpty
+                            ? Container(
+                                color: C.cardDk,
+                                child: const Icon(Icons.inventory_2_outlined),
+                              )
+                            : CachedNetworkImage(
+                                imageUrl: thumbUrl,
+                                fit: BoxFit.cover,
+                                memCacheWidth: 160,
+                                memCacheHeight: 160,
+                                fadeInDuration: Duration.zero,
+                                errorWidget: (_, __, ___) =>
+                                    const Icon(Icons.broken_image_outlined),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Track ${widget.order.orderNumber}',
+                            style: syne(sz: 17, w: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(widget.order.productTitle, style: dm(c: C.dim)),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(widget.order.productTitle, style: dm(c: C.dim)),
                 const SizedBox(height: 20),
                 ...[
                   ('Payment confirmed', 1),
