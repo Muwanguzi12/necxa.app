@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/commerce_service.dart';
 import '../services/support_service.dart';
 import '../services/smooth_action.dart';
+import '../utils/property_exclusivity.dart';
 import '../data.dart';
 
 const String necxaSupportUrl = 'https://goobox.necxa.uk';
@@ -2473,22 +2474,170 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
     );
   }
 
+  void _extendAvailability(Map<String, dynamic> prop) {
+    final exclusivity = PropertyExclusivityHelper.fromJson(prop);
+    if (!exclusivity.canExtend) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Only active, available properties can be extended.'),
+        ),
+      );
+      return;
+    }
+
+    var confirmedNotTaken = true;
+    final nextEndsAt = PropertyExclusivityHelper.computeExtendedEndsAt(
+      currentEndsAt: exclusivity.endsAt,
+    );
+    final nextDuration = nextEndsAt.difference(DateTime.now().toUtc());
+
+    showDialog(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          backgroundColor: C.bg,
+          title: Text(
+            'Extend Availability (+10 Days)',
+            style: syne(sz: 16, c: C.text),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'If this property has not yet been taken externally, extend its Necxa availability for another 10 days without giving it out outside Necxa.',
+                style: dm(sz: 13, c: C.sub, h: 1.45),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: C.green.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: C.green.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  'New Necxa availability window: ${PropertyExclusivityHelper.formatDuration(nextDuration)} (${exclusivity.extensionsCount + 1}x extension)',
+                  style: dm(sz: 11.5, w: FontWeight.w700, c: C.green),
+                ),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                activeColor: C.green,
+                value: confirmedNotTaken,
+                onChanged: (v) =>
+                    setDialogState(() => confirmedNotTaken = v ?? false),
+                title: Text(
+                  'I confirm this property is NOT yet taken externally and will remain exclusive to Necxa for 10 more days.',
+                  style: dm(sz: 12, w: FontWeight.w600, c: C.text),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx),
+              child: Text('Cancel', style: dm(c: C.dim)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: C.green),
+              onPressed: !confirmedNotTaken
+                  ? null
+                  : () async {
+                      Navigator.pop(dialogCtx);
+                      try {
+                        final res =
+                            await SmoothAction.extendPropertyAvailability(
+                              prop['id'].toString(),
+                              notTakenExternally: confirmedNotTaken,
+                            );
+                        if (!mounted) return;
+                        setState(() {
+                          prop['exclusivity_ends_at'] =
+                              res['exclusivity_ends_at'] ??
+                              nextEndsAt.toIso8601String();
+                          prop['exclusivity_extensions_count'] =
+                              res['exclusivity_extensions_count'] ??
+                              (exclusivity.extensionsCount + 1);
+                          prop['last_extended_at'] =
+                              res['last_extended_at'] ??
+                              DateTime.now().toUtc().toIso8601String();
+                        });
+                        _lastFetchAt = null;
+                        _backgroundRefresh();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Property availability extended for another 10 days on Necxa.',
+                            ),
+                          ),
+                        );
+                      } catch (e) {
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(
+                          context,
+                        ).showSnackBar(SnackBar(content: Text(e.toString())));
+                      }
+                    },
+              child: Text(
+                'Extend +10 Days',
+                style: dm(c: C.bg, w: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _delist(Map<String, dynamic> prop) {
+    final exclusivity = PropertyExclusivityHelper.fromJson(prop);
+    if (exclusivity.isLocked) {
+      showDialog(
+        context: context,
+        builder: (c) => AlertDialog(
+          backgroundColor: C.bg,
+          title: Text('10-Day Transparency Lock', style: syne(sz: 16, c: C.text)),
+          content: Text(exclusivity.ownerExplanation, style: dm(sz: 13, c: C.sub, h: 1.45)),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: C.brand),
+              onPressed: () => Navigator.pop(c),
+              child: Text('Understood', style: dm(c: C.bg, w: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     showDialog(
       context: context,
       builder: (c) => AlertDialog(
         backgroundColor: C.bg,
         title: Text('Delist Property?', style: dm(c: C.text)),
-        content: Text('This will hide it from the public feed immediately.', style: dm(c: C.sub)),
+        content: Text(
+          'Your 10-day Necxa exclusive period has finished. You are free to delist and give out this house off-platform or on any other platform.',
+          style: dm(c: C.sub, h: 1.4),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c), child: Text('Cancel', style: dm(c: C.dim))),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () async {
               Navigator.pop(c);
-              await SmoothAction.delistProperty(prop['id']);
-              _lastFetchAt = null; // Force immediate refresh
-              _backgroundRefresh();
+              try {
+                await SmoothAction.delistProperty(prop['id']);
+                _lastFetchAt = null; // Force immediate refresh
+                _backgroundRefresh();
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(e.toString())),
+                );
+              }
             },
             child: Text('Delist', style: dm(c: C.bg)),
           ),
@@ -2541,7 +2690,7 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
                     children: [
                       Text('No properties listed yet', style: dm(w: FontWeight.bold, c: C.text, sz: 14)),
                       const SizedBox(height: 4),
-                      Text('Your active listings will appear here for price management and delisting.', style: dm(c: C.dim, sz: 12)),
+                      Text('Your active listings appear here with a 10-day Necxa transparency window before off-platform handover.', style: dm(c: C.dim, sz: 12)),
                     ],
                   ),
                 ),
@@ -2550,7 +2699,7 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
           )
         else
           SizedBox(
-            height: 220,
+            height: 282,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
@@ -2560,9 +2709,10 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
               final prop = _listings[i];
               final images = prop['images'] as List<dynamic>? ?? [];
               final thumb = images.isNotEmpty ? images[0] : null;
-              
+              final exclusivity = PropertyExclusivityHelper.fromJson(prop);
+
               return Container(
-                width: 220,
+                width: 226,
                 margin: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
                   color: C.card,
@@ -2585,6 +2735,26 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
                         children: [
                           Text(prop['title'] ?? 'Property', maxLines: 1, overflow: TextOverflow.ellipsis, style: dm(w: FontWeight.bold, c: C.text)),
                           Text(ugx(num.tryParse('${prop['price']}') ?? 0), style: dm(sz: 12, c: C.brand, w: FontWeight.bold)),
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: (exclusivity.isLocked ? C.brand : C.green).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              exclusivity.isLocked
+                                  ? 'Locked · ${exclusivity.countdownLabel}${exclusivity.extensionsCount > 0 ? ' (×${exclusivity.extensionsCount})' : ''}'
+                                  : '10d passed · Extend or Free',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: dm(
+                                sz: 10,
+                                w: FontWeight.w700,
+                                c: exclusivity.isLocked ? C.brand : C.green,
+                              ),
+                            ),
+                          ),
                           const SizedBox(height: 8),
                           Row(
                             children: [
@@ -2605,17 +2775,40 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
                                 child: ElevatedButton(
                                   onPressed: () => _delist(prop),
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.redAccent.withValues(alpha: .1),
-                                    foregroundColor: Colors.redAccent,
+                                    backgroundColor: (exclusivity.isLocked ? C.dim : Colors.redAccent).withValues(alpha: .12),
+                                    foregroundColor: exclusivity.isLocked ? C.dim : Colors.redAccent,
                                     elevation: 0,
                                     padding: EdgeInsets.zero,
                                     minimumSize: const Size(0, 32),
                                   ),
-                                  child: Text('Delist', style: dm(sz: 11, c: Colors.redAccent)),
+                                  child: Text(
+                                    exclusivity.isLocked ? 'Locked' : 'Delist',
+                                    style: dm(sz: 11, c: exclusivity.isLocked ? C.dim : Colors.redAccent),
+                                  ),
                                 ),
                               ),
                             ],
-                          )
+                          ),
+                          if (exclusivity.canExtend) ...[
+                            const SizedBox(height: 6),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: () => _extendAvailability(prop),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: C.green,
+                                  side: BorderSide(color: C.green.withValues(alpha: 0.45)),
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(0, 30),
+                                ),
+                                icon: const Icon(Icons.update, size: 13),
+                                label: Text(
+                                  'Extend +10d Availability',
+                                  style: dm(sz: 10.5, w: FontWeight.w700, c: C.green),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

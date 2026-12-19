@@ -229,7 +229,130 @@ async function handleProperty(userId: string | null, action: string, payload: Re
     return json({ success: true, data })
   }
 
-  return err("Unknown property action. Use: list, get, mylistings")
+  if (action === "update_property") {
+    if (!userId) return err("Unauthorized", 401)
+    const propertyId = payload.property_id as string
+    const price = Number(payload.price)
+    if (!propertyId || !Number.isFinite(price) || price <= 0) {
+      return err("Valid property_id and positive price are required")
+    }
+    const { data: prop, error: propErr } = await supabase
+      .from("properties")
+      .select("id, lister_id, agent_id")
+      .eq("id", propertyId)
+      .single()
+    if (propErr || !prop) return err("Property not found", 404)
+    if (prop.lister_id !== userId && prop.agent_id !== userId) {
+      return err("Forbidden: You do not own this listing", 403)
+    }
+
+    const { error: updateErr } = await supabase
+      .from("properties")
+      .update({ price: Math.round(price) })
+      .eq("id", propertyId)
+    if (updateErr) return err(`Update price error: ${updateErr.message}`)
+    return json({ success: true, property_id: propertyId, price: Math.round(price) })
+  }
+
+  if (action === "delist_property") {
+    if (!userId) return err("Unauthorized", 401)
+    const propertyId = payload.property_id as string
+    if (!propertyId) return err("property_id required")
+
+    const { data: prop, error: propErr } = await supabase
+      .from("properties")
+      .select("id, lister_id, agent_id, created_at, exclusivity_started_at, exclusivity_ends_at, escrow_status")
+      .eq("id", propertyId)
+      .single()
+    if (propErr || !prop) return err("Property not found", 404)
+    if (prop.lister_id !== userId && prop.agent_id !== userId) {
+      return err("Forbidden: You do not own this listing", 403)
+    }
+
+    const startedAt = new Date(prop.exclusivity_started_at || prop.created_at || Date.now())
+    const endsAt = prop.exclusivity_ends_at
+      ? new Date(prop.exclusivity_ends_at)
+      : new Date(startedAt.getTime() + 10 * 24 * 60 * 60 * 1000)
+    const remainingMs = endsAt.getTime() - Date.now()
+
+    if (remainingMs > 0) {
+      const remDays = Math.floor(remainingMs / (24 * 60 * 60 * 1000))
+      const remHours = Math.floor((remainingMs % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000))
+      return err(
+        `10-Day Transparency Lock Active: Agents and owners cannot delist or give out this house outside Necxa during the first 10 days (${remDays}d ${remHours}h remaining, unlocks ${endsAt.toISOString()}). After 10 days you are free to offer it off Necxa or on any other platform.`,
+        403,
+      )
+    }
+
+    const { error: delistErr } = await supabase
+      .from("properties")
+      .update({ is_active: false })
+      .eq("id", propertyId)
+    if (delistErr) return err(`Delist error: ${delistErr.message}`)
+    return json({
+      success: true,
+      property_id: propertyId,
+      message: "Property delisted after 10-day Necxa exclusivity window.",
+    })
+  }
+
+  if (action === "extend_property_availability") {
+    if (!userId) return err("Unauthorized", 401)
+    const propertyId = payload.property_id as string
+    const confirmedNotTakenExternally = payload.not_taken_externally === true
+    if (!propertyId) return err("property_id required")
+    if (!confirmedNotTakenExternally) {
+      return err("Please confirm the property has not yet been taken externally before extending availability.", 400)
+    }
+
+    const { data: prop, error: propErr } = await supabase
+      .from("properties")
+      .select("id, lister_id, agent_id, created_at, exclusivity_started_at, exclusivity_ends_at, exclusivity_extensions_count, is_active, is_sold, escrow_status")
+      .eq("id", propertyId)
+      .single()
+    if (propErr || !prop) return err("Property not found", 404)
+    if (prop.lister_id !== userId && prop.agent_id !== userId) {
+      return err("Forbidden: Only the property owner or listing agent can extend availability", 403)
+    }
+    if (prop.is_sold === true || prop.escrow_status === "sold" || prop.is_active === false) {
+      return err("Only active properties that have not been taken externally or sold can be extended.", 409)
+    }
+
+    const nowMs = Date.now()
+    const currentEndMs = prop.exclusivity_ends_at
+      ? new Date(prop.exclusivity_ends_at).getTime()
+      : new Date(prop.exclusivity_started_at || prop.created_at || nowMs).getTime() + 10 * 24 * 60 * 60 * 1000
+    const baseMs = Math.max(nowMs, Number.isFinite(currentEndMs) ? currentEndMs : nowMs)
+    const nextEndsIso = new Date(baseMs + 10 * 24 * 60 * 60 * 1000).toISOString()
+    const nextCount = Number(prop.exclusivity_extensions_count || 0) + 1
+    const extendedAtIso = new Date(nowMs).toISOString()
+
+    const { data: updated, error: extErr } = await supabase
+      .from("properties")
+      .update({
+        exclusivity_ends_at: nextEndsIso,
+        exclusivity_extensions_count: nextCount,
+        last_extended_at: extendedAtIso,
+        is_active: true,
+        is_sold: false,
+      })
+      .eq("id", propertyId)
+      .select()
+      .single()
+
+    if (extErr) return err(`Extend availability error: ${extErr.message}`)
+    return json({
+      success: true,
+      property_id: propertyId,
+      exclusivity_ends_at: nextEndsIso,
+      exclusivity_extensions_count: nextCount,
+      last_extended_at: extendedAtIso,
+      data: updated,
+      message: "Property availability extended for another 10 days on Necxa without off-platform handover.",
+    })
+  }
+
+  return err("Unknown property action. Use: list, get, mylistings, update_property, delist_property, extend_property_availability")
 }
 
 // ── UNLOCK ──

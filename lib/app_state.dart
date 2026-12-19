@@ -22,6 +22,7 @@ import 'models/transport_models.dart';
 import 'models/notification_model.dart';
 import 'models/user_persona_model.dart';
 import 'services/audio_service.dart';
+import 'services/necxa_assistant_index_service.dart';
 import 'services/user_persona_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
@@ -3454,6 +3455,10 @@ class AppState extends ChangeNotifier {
   // ── Necxa AI Orchestration ──
   bool isAiThinking = false;
   List<ChatMessage> chatLog = [];
+  final Map<String, List<NecxaAssistantAction>> aiMessageActions = {};
+
+  NecxaLiveIndexSnapshot get assistantIndexSnapshot =>
+      NecxaLiveIndexSnapshot.fromAppState(this);
 
   Future<void> loadAiChatHistory() async {
     try {
@@ -3476,31 +3481,64 @@ class AppState extends ChangeNotifier {
       chatLog.add(userMsg);
       await localDb.saveMessages([userMsg]);
 
-      // Prefer the isolated Cloudflare assistant and retain the latest context.
-      // Falls back to Supabase necxa-chat automatically if the worker is down.
-      final conversation = chatLog
-          .skip(chatLog.length > 20 ? chatLog.length - 20 : 0)
-          .map(
-            (message) => {
-              'role': message.senderId == 'necxa-ai' ? 'assistant' : 'user',
-              'content': message.content ?? '',
-            },
-          )
-          .toList();
-      final res = await NecxaAI.askNecxaWorker(
+      final snapshot = assistantIndexSnapshot;
+      final localReply = NecxaAssistantIndexService.tryAnswer(
         query,
+        snapshot,
         language: language,
-        conversation: conversation,
-        context: {'screen': 'necxa_ai_chat'},
       );
+
+      final String replyText;
+      final List<NecxaAssistantAction> replyActions;
+
+      if (localReply != null) {
+        replyText = localReply.text;
+        replyActions = localReply.actions;
+      } else if (!isAuthenticated) {
+        replyText =
+            'Sign in required to unlock Necxa AI and live verified Property indexes.';
+        replyActions = const [];
+      } else {
+        // Prefer the isolated Cloudflare assistant and retain sanitized index context.
+        // Falls back to Supabase necxa-chat automatically if the worker is down.
+        final history = chatLog
+            .skip(chatLog.length > 20 ? chatLog.length - 20 : 0)
+            .map(
+              (message) => {
+                'role': message.senderId == 'necxa-ai' ? 'assistant' : 'user',
+                'content': message.content ?? '',
+              },
+            )
+            .toList();
+        replyText = await NecxaAI.askNecxaWorker(
+          query,
+          language: language,
+          conversation: history,
+          context: {
+            'screen': screen,
+            'screen_label': snapshot.activeScreenLabel,
+            'grounding_summary':
+                NecxaAssistantIndexService.buildSystemGroundingPrompt(snapshot),
+            'indexes': snapshot.toRemoteSafeJson(),
+          },
+        );
+        replyActions = NecxaAssistantIndexService.resolveSuggestedActions(
+          query,
+          replyText,
+          snapshot,
+        );
+      }
 
       final aiMsg = ChatMessage(
         id: 'a-${DateTime.now().millisecondsSinceEpoch}',
         conversationId: 'ai-chat',
         senderId: 'necxa-ai',
-        content: res,
+        content: replyText,
         createdAt: DateTime.now(),
       );
+      if (replyActions.isNotEmpty) {
+        aiMessageActions[aiMsg.id] = replyActions;
+      }
       chatLog.add(aiMsg);
       await localDb.saveMessages([aiMsg]);
     } catch (_) {}

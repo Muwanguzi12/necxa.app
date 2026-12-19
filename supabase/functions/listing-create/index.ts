@@ -392,8 +392,18 @@ Deno.serve(async (req) => {
         if (key.startsWith("video_") && val instanceof File) videoFiles.push(val)
       }
 
+      const exclusivityAcceptedRaw = (formData.get("exclusivity_policy_accepted") as string || "").trim().toLowerCase()
+      const exclusivityAccepted = exclusivityAcceptedRaw === "true" || exclusivityAcceptedRaw === "1"
+
       if (!title || !propertyType || !purpose || !district || !priceUgx || priceUgx <= 0) {
         return err(`Missing required fields: title=${title}, type=${propertyType}, purpose=${purpose}, district=${district}, price=${priceUgx}`, 400, "utility_provider_unavailable")
+      }
+      if (!exclusivityAccepted) {
+        return err(
+          "You must accept the 10-day Necxa Transparency & Exclusivity Policy before listing a property.",
+          400,
+          "exclusivity_policy_required",
+        )
       }
       if (!identityShardId || !utilityShardId || !gpsNodeId) {
         return err(`Missing shard IDs: identity=${identityShardId}, utility=${utilityShardId}, gps=${gpsNodeId}`, 400, "utility_provider_unavailable")
@@ -524,6 +534,11 @@ Deno.serve(async (req) => {
         p.startsWith("http") ? p : `${supabaseUrl}/storage/v1/object/public/listing-photos/${p}`
       )
 
+      const exclusivityStartedAt = new Date()
+      const exclusivityEndsAt = new Date(exclusivityStartedAt.getTime() + 10 * 24 * 60 * 60 * 1000)
+      const exclusivityStartedIso = exclusivityStartedAt.toISOString()
+      const exclusivityEndsIso = exclusivityEndsAt.toISOString()
+
       // Create listing
       const { data: listing, error: listErr } = await supabaseAdmin
         .from("listings")
@@ -553,6 +568,10 @@ Deno.serve(async (req) => {
             broker_fee: brokerFee,
             trust_score: Math.round(aiScore * 100),
             amenities: amenities,
+            exclusivity_days: 10,
+            exclusivity_started_at: exclusivityStartedIso,
+            exclusivity_ends_at: exclusivityEndsIso,
+            exclusivity_policy_accepted: true,
             gps: {
               lat: gpsNode?.latitude,
               lng: gpsNode?.longitude,
@@ -636,6 +655,11 @@ Deno.serve(async (req) => {
           is_sold: false,
           is_honeypot: false,
           escrow_status: "available",
+          exclusivity_started_at: exclusivityStartedIso,
+          exclusivity_ends_at: exclusivityEndsIso,
+          exclusivity_days: 10,
+          exclusivity_policy_accepted: true,
+          exclusivity_policy_accepted_at: exclusivityStartedIso,
         }, { onConflict: "id" })
 
         if (propSyncErr) {
@@ -738,8 +762,11 @@ Deno.serve(async (req) => {
         titan_trust: "PENDING_AI_REVIEW",
         unlock_cost: Math.floor(priceUgx * 0.1),
         broker_fee: brokerFee,
+        exclusivity_days: 10,
+        exclusivity_started_at: exclusivityStartedIso,
+        exclusivity_ends_at: exclusivityEndsIso,
         stage: "complete",
-        message: "Your listing is LIVE on the Necxa Neural Grid! AI verification is running in the background.",
+        message: "Your listing is LIVE on the Necxa Neural Grid under the 10-Day Necxa Transparency & Exclusivity window.",
       })
     }
 

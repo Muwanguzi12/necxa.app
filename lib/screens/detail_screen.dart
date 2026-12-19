@@ -249,11 +249,55 @@ class _DetailScreenState extends State<DetailScreen> {
           
           const SizedBox(height: 32),
           _buildVerificationGrid(p),
+
+          const SizedBox(height: 20),
+          _buildExclusivityCard(p),
           
           if (p.shadow.isUnlockedByCurrentUser) ...[
              const SizedBox(height: 32),
              _buildUnlockedDetails(p),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExclusivityCard(PropertyContainer p) {
+    final exclusivity = p.escrow.exclusivityStatus;
+    if (exclusivity.endsAt == null) return const SizedBox.shrink();
+    final accent = exclusivity.isLocked ? C.brand : C.green;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            exclusivity.isLocked ? Icons.lock_clock : Icons.lock_open_rounded,
+            color: accent,
+            size: 18,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  exclusivity.shortBadgeLabel,
+                  style: syne(sz: 12, w: FontWeight.w800, c: accent),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  exclusivity.seekerTransparencyExplanation,
+                  style: dm(sz: 12, h: 1.4, c: C.sub),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

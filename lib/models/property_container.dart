@@ -1,3 +1,5 @@
+import '../utils/property_exclusivity.dart';
+
 enum PropertyType { apartment, house, villa, commercial, townhouse, travelersuite, campsite }
 enum ListingType { sale, rent, short_term }
 enum PriceType { monthly, nightly }
@@ -148,6 +150,11 @@ class PropertyEscrowState {
   final int reservationsCount;
   final bool isHoneypot;
   final DateTime? expiresAt;
+  final DateTime? listedAt;
+  final DateTime? exclusivityEndsAt;
+  final bool exclusivityPolicyAccepted;
+  final int exclusivityExtensionsCount;
+  final DateTime? lastExtendedAt;
 
   PropertyEscrowState({
     required this.status,
@@ -156,16 +163,56 @@ class PropertyEscrowState {
     required this.reservationsCount,
     required this.isHoneypot,
     this.expiresAt,
+    this.listedAt,
+    this.exclusivityEndsAt,
+    this.exclusivityPolicyAccepted = true,
+    this.exclusivityExtensionsCount = 0,
+    this.lastExtendedAt,
   });
 
+  PropertyExclusivityStatus get exclusivityStatus =>
+      PropertyExclusivityHelper.evaluate(
+        startedAt: listedAt,
+        endsAt: exclusivityEndsAt,
+        policyAccepted: exclusivityPolicyAccepted,
+        extensionsCount: exclusivityExtensionsCount,
+        lastExtendedAt: lastExtendedAt,
+        isSold: status == EscrowStatus.sold,
+      );
+
   factory PropertyEscrowState.fromJson(Map<String, dynamic> json) {
+    final listedAt = DateTime.tryParse(
+      (json['exclusivity_started_at'] ??
+              json['listed_at'] ??
+              json['created_at'])
+          ?.toString() ??
+          '',
+    );
+    final endsAt = DateTime.tryParse(
+      json['exclusivity_ends_at']?.toString() ?? '',
+    );
+    final lastExtended = DateTime.tryParse(
+      json['last_extended_at']?.toString() ?? '',
+    );
     return PropertyEscrowState(
       status: EscrowStatus.values.byName(json['escrow_status'] ?? 'available'),
       viewsCount: json['views_count'] ?? 0,
       unlocksCount: json['unlocks_count'] ?? 0,
       reservationsCount: json['reservations_count'] ?? 0,
       isHoneypot: json['is_honeypot'] ?? false,
-      expiresAt: json['escrow_expires_at'] != null ? DateTime.parse(json['escrow_expires_at']) : null,
+      expiresAt: json['escrow_expires_at'] != null
+          ? DateTime.parse(json['escrow_expires_at'])
+          : null,
+      listedAt: listedAt,
+      exclusivityEndsAt: endsAt ??
+          listedAt?.add(
+            const Duration(days: PropertyExclusivityHelper.exclusivityDays),
+          ),
+      exclusivityPolicyAccepted:
+          json['exclusivity_policy_accepted'] as bool? ?? true,
+      exclusivityExtensionsCount:
+          (json['exclusivity_extensions_count'] as num?)?.toInt() ?? 0,
+      lastExtendedAt: lastExtended,
     );
   }
 }

@@ -95,6 +95,7 @@ class _ListingWizardState extends State<ListingWizardScreen> {
   bool _onSiteVerified = false;
   double _onSiteDistanceMeters = 0.0;
   bool _submitted = false;
+  bool _exclusivityAccepted = false;
   String? _mintEventId;
   final GlobalKey<_NeuralScannerOverlayState> _scannerKey = GlobalKey();
 
@@ -589,6 +590,9 @@ class _ListingWizardState extends State<ListingWizardScreen> {
           gpsLocked: _gpsLocked,
           photoCount: _exteriorPhotos.length + _interiorPhotos.length,
           videoAttached: _propertyVideo != null,
+          exclusivityAccepted: _exclusivityAccepted,
+          onToggleExclusivity: (accepted) =>
+              setState(() => _exclusivityAccepted = accepted),
           loading: _loading,
           submitted: _submitted,
           mintEventId: _mintEventId,
@@ -1105,6 +1109,12 @@ class _ListingWizardState extends State<ListingWizardScreen> {
   }
 
   Future<void> _submitListing() async {
+    if (!_exclusivityAccepted) {
+      _showError(
+        'Please accept the 10-Day Necxa Exclusivity & Transparency rule before minting your listing.',
+      );
+      return;
+    }
     setState(() => _loading = true);
     try {
       final identityShardId = _identityShardId ?? widget.state.identityShardId;
@@ -1170,6 +1180,7 @@ class _ListingWizardState extends State<ListingWizardScreen> {
         livePingLng: widget.state.livePingGps?.longitude,
         securityMetadata: await widget.state.getFullSecurityMetadata(),
         idempotencyKey: _submissionIdempotencyKey,
+        exclusivityPolicyAccepted: _exclusivityAccepted,
       );
 
       final listingId = result['listing_id']?.toString();
@@ -4045,8 +4056,15 @@ class _Step6Photos extends StatelessWidget {
 class _Step7Review extends StatelessWidget {
   final String title, role, propType, price, priceType;
   final String? mintEventId;
-  final bool idVerified, faceVerified, gpsLocked, submitted, loading, videoAttached;
+  final bool idVerified,
+      faceVerified,
+      gpsLocked,
+      submitted,
+      loading,
+      videoAttached,
+      exclusivityAccepted;
   final int photoCount;
+  final ValueChanged<bool> onToggleExclusivity;
   final VoidCallback onSubmit;
   final VoidCallback onReturnHome;
 
@@ -4064,6 +4082,8 @@ class _Step7Review extends StatelessWidget {
     required this.loading,
     required this.photoCount,
     this.videoAttached = false,
+    required this.exclusivityAccepted,
+    required this.onToggleExclusivity,
     required this.onSubmit,
     required this.onReturnHome,
   });
@@ -4086,7 +4106,57 @@ class _Step7Review extends StatelessWidget {
           'Video Tour',
           videoAttached ? '30s Tour Attached ✔' : 'Optional (Not added)',
         ),
-        const SizedBox(height: 40),
+        const SizedBox(height: 12),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: C.brand.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: exclusivityAccepted
+                  ? C.green.withValues(alpha: 0.6)
+                  : C.brand.withValues(alpha: 0.45),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.lock_clock, color: C.brand, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '10-Day Transparency & Exclusivity Rule',
+                      style: syne(sz: 13, w: FontWeight.w800, c: C.text),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'By listing this house on Necxa, the owner or listing agent agrees NOT to give it out outside Necxa for 10 days. After 10 days, if it has not been taken on Necxa, you are free to give it out to anyone off-platform or on any other platform.',
+                style: dm(sz: 12, h: 1.45, c: C.sub),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                activeColor: C.green,
+                value: exclusivityAccepted,
+                onChanged: loading
+                    ? null
+                    : (val) => onToggleExclusivity(val ?? false),
+                title: Text(
+                  'I agree to keep this house exclusive to Necxa for 10 days for transparency.',
+                  style: dm(sz: 12, w: FontWeight.w700, c: C.text),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
@@ -4131,7 +4201,7 @@ class _Step7Review extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0xFF00E676).withOpacity(0.12),
+              color: const Color(0xFF00E676).withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: const Color(0xFF00E676)),
             ),
@@ -4147,12 +4217,26 @@ class _Step7Review extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: C.brand.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: C.brand.withValues(alpha: 0.4)),
+            ),
+            child: Text(
+              '10-Day Necxa Transparency Window Active — Off-platform handover locked for 10 days',
+              textAlign: TextAlign.center,
+              style: dm(sz: 11, w: FontWeight.w700, c: C.brand),
+            ),
+          ),
           const SizedBox(height: 12),
           Text(
             'Your event ID: ${mintEventId ?? "PENDING"}',
             style: dm(c: C.dim),
           ),
-          const SizedBox(height: 48),
+          const SizedBox(height: 40),
           ElevatedButton(
             onPressed: onReturnHome,
             child: const Text('Back to Home'),

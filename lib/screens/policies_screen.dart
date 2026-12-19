@@ -55,6 +55,10 @@ class _CommunityGuidelines extends StatelessWidget {
         const SizedBox(height: 24),
         _buildSectionTitle('3. Fair Commerce'),
         _buildSectionText('When utilizing the Production hub for syndicating products, you must deliver exactly what is advertised. Misinformation, scams, and deceptive metadata will result in immediate suspension.'),
+
+        const SizedBox(height: 24),
+        _buildSectionTitle('4. 10-Day Property Exclusivity & Transparency'),
+        _buildSectionText('When a listing owner or agent lists a house or property on Necxa, they are not allowed to give out that house off-platform for 10 days from listing. After the 10-day window finishes, if the property has not been taken through Necxa, the owner or agent is free to give it out to any other person off-platform or on any other platform.'),
       ],
     );
   }

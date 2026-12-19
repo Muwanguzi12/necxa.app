@@ -72,6 +72,22 @@ class SmoothAction {
     );
   }
 
+  /// Extends a property's Necxa availability & exclusivity window by another
+  /// 10 days when the property has not yet been taken externally.
+  static Future<Map<String, dynamic>> extendPropertyAvailability(
+    String propertyId, {
+    bool notTakenExternally = true,
+  }) async {
+    return _call(
+      name: 'property',
+      action: 'extend_property_availability',
+      payload: {
+        'property_id': propertyId,
+        'not_taken_externally': notTakenExternally,
+      },
+    );
+  }
+
   // ── UNLOCK ───────────────────────────────────
   static Future<Map<String, dynamic>> unlockProperty(String propertyId) async {
     return _call(name: 'unlock', payload: {'property_id': propertyId});

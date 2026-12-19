@@ -630,6 +630,17 @@ class NecxaAI {
     List<Map<String, String>> conversation = const [],
     Map<String, dynamic>? context,
   }) async {
+    final session = Supabase.instance.client.auth.currentSession;
+    if (session == null) return 'Login required for Necxa Chat';
+
+    final sanitizedConversation = conversation
+        .where(
+          (m) =>
+              (m['role'] == 'user' || m['role'] == 'assistant') &&
+              (m['content']?.trim().isNotEmpty ?? false),
+        )
+        .toList();
+
     try {
       final res = await http
           .post(
@@ -638,8 +649,10 @@ class NecxaAI {
             body: jsonEncode({
               'message': userPrompt,
               'language': language,
-              'messages': conversation,
+              'messages': sanitizedConversation,
               'context': context,
+              if (context != null && context.containsKey('indexes'))
+                'indexes': context['indexes'],
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -653,7 +666,7 @@ class NecxaAI {
       return askNexca(
         userPrompt,
         context: context,
-        conversation: conversation,
+        conversation: sanitizedConversation,
         language: language,
       );
     }
@@ -1173,6 +1186,8 @@ class NecxaAI {
                     ]
                   : conversation,
               'context': context,
+              if (context != null && context.containsKey('indexes'))
+                'indexes': context['indexes'],
               'language': language,
               'userId': session.user.id,
             }),

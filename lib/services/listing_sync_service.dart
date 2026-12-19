@@ -384,6 +384,7 @@ class ListingSyncService {
     String? musicTrackId,
     String? audioUrl,
     String? idempotencyKey,
+    bool exclusivityPolicyAccepted = false,
   }) async {
     final req = http.MultipartRequest('POST', Uri.parse(_edgeFuncUrl));
     final session = Supabase.instance.client.auth.currentSession;
@@ -398,6 +399,9 @@ class ListingSyncService {
     req.fields['identity_shard_id'] = identityShardId;
     req.fields['utility_shard_id'] = utilityShardId;
     req.fields['gps_node_id'] = gpsNodeId;
+    req.fields['exclusivity_policy_accepted'] =
+        exclusivityPolicyAccepted ? 'true' : 'false';
+    req.fields['exclusivity_days'] = '10';
 
     req.fields['title'] = title;
     req.fields['description'] = description;
