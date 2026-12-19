@@ -3251,6 +3251,29 @@ class AppState extends ChangeNotifier {
         params: {'p_user_a': user!.id, 'p_user_b': authorId},
       );
 
+      final roomMetadata = <String, dynamic>{'interaction_context': context};
+      try {
+        final existing = await Supabase.instance.client
+            .from('direct_chat_rooms')
+            .select('metadata')
+            .eq('id', roomId)
+            .maybeSingle();
+        final existingMeta = existing?['metadata'];
+        final mergedMeta = <String, dynamic>{
+          if (existingMeta is Map) ...Map<String, dynamic>.from(existingMeta),
+          ...roomMetadata,
+        };
+        await Supabase.instance.client
+            .from('direct_chat_rooms')
+            .update({'metadata': mergedMeta})
+            .eq('id', roomId);
+        roomMetadata
+          ..clear()
+          ..addAll(mergedMeta);
+      } catch (metaErr) {
+        debugPrint('Creator room metadata sync deferred: $metaErr');
+      }
+
       activeConversation = ChatRoom(
         id: roomId,
         agentId: authorId,
@@ -3258,7 +3281,7 @@ class AppState extends ChangeNotifier {
         otherAvatar: authorAvatar,
         createdAt: DateTime.now(),
         // Streamlining context: social vs vendor
-        metadata: {'interaction_context': context},
+        metadata: roomMetadata,
       );
 
       // 🚀 PERSIST IMMEDIATELY: Ensure this room is available offline

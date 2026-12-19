@@ -6,8 +6,10 @@ import io.flutter.plugin.common.MethodChannel
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Debug
 import android.os.PowerManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -25,12 +27,41 @@ class MainActivity : FlutterFragmentActivity() {
   private val faceEffectChannelName = "com.necxa/live_beauty"
   private val keepScreenOnChannelName = "com.necxa/keep_screen_on"
   private val deviceHealthChannelName = "com.necxa/device_health"
+  private val securityChannelName = "com.necxa/security"
   private val alias = "necxa_liveness_p256"
   private val b64 = Base64.getUrlEncoder().withoutPadding()
   private val processors = mutableMapOf<String, FaceBeautyFrameProcessor>()
 
   override fun configureFlutterEngine(engine: FlutterEngine) {
     super.configureFlutterEngine(engine)
+    MethodChannel(engine.dartExecutor.binaryMessenger, securityChannelName).setMethodCallHandler { call, result ->
+      when (call.method) {
+        "setPrivacyScreen" -> {
+          val enabled = call.argument<Boolean>("enabled") ?: false
+          runOnUiThread {
+            if (enabled) {
+              window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+              window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+          }
+          result.success(enabled)
+        }
+        "getSecurityPosture" -> {
+          val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+          val isDebuggerConnected = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
+          val isTestKeysBuild = Build.TAGS?.contains("test-keys") == true
+          result.success(
+            mapOf(
+              "isDebuggable" to isDebuggable,
+              "isDebuggerConnected" to isDebuggerConnected,
+              "isTestKeysBuild" to isTestKeysBuild,
+            ),
+          )
+        }
+        else -> result.notImplemented()
+      }
+    }
     MethodChannel(engine.dartExecutor.binaryMessenger, deviceHealthChannelName).setMethodCallHandler { call, result ->
       when (call.method) {
         "getBatteryStatus" -> {

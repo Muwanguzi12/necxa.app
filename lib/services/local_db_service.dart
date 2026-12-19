@@ -1103,8 +1103,31 @@ class LocalDbService {
 
   Future<void> saveRooms(List<ChatRoom> rooms) async {
     final db = await database;
+    final existingRows = await db.query('chat_rooms', columns: ['id', 'metadata']);
+    final existingMetaById = <String, Map<String, dynamic>>{};
+    for (final row in existingRows) {
+      final id = row['id']?.toString();
+      if (id == null) continue;
+      try {
+        final decoded = jsonDecode(row['metadata']?.toString() ?? '{}');
+        if (decoded is Map) {
+          existingMetaById[id] = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+
     final batch = db.batch();
     for (final room in rooms) {
+      final prevMeta = existingMetaById[room.id];
+      final incomingMeta = room.metadata ?? const <String, dynamic>{};
+      final mergedMeta = <String, dynamic>{
+        if (prevMeta != null) ...prevMeta,
+        ...incomingMeta,
+      };
+      if ((incomingMeta['interaction_context']?.toString() ?? '').isEmpty &&
+          (prevMeta?['interaction_context']?.toString() ?? '').isNotEmpty) {
+        mergedMeta['interaction_context'] = prevMeta!['interaction_context'];
+      }
       batch.insert('chat_rooms', {
         'id': room.id,
         'other_party_id': room.otherPartyId,
@@ -1113,7 +1136,7 @@ class LocalDbService {
         'last_message': room.lastMessage,
         'last_message_at': room.lastMessageAt?.toIso8601String(),
         'unread_count': room.myUnread,
-        'metadata': jsonEncode(room.metadata ?? const <String, dynamic>{}),
+        'metadata': jsonEncode(mergedMeta),
         'created_at': room.createdAt.toIso8601String(),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }

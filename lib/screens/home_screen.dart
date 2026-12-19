@@ -135,6 +135,56 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
+          ListenableBuilder(
+            listenable: state,
+            builder: (context, _) {
+              final unread = state.unreadNotificationCount;
+              return GestureDetector(
+                onTap: () => state.go('creator-chat-list'),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E2631),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: C.border),
+                      ),
+                      child: Icon(
+                        Icons.notifications_none_rounded,
+                        color: C.text,
+                        size: 19,
+                      ),
+                    ),
+                    if (unread > 0)
+                      Positioned(
+                        top: -3,
+                        right: -3,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 16),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: C.red,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            unread > 99 ? '99+' : '$unread',
+                            textAlign: TextAlign.center,
+                            style: dm(sz: 9, c: C.text, w: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(width: 8),
           GestureDetector(
             onTap: () => state.go('profile'),
             child: ListenableBuilder(

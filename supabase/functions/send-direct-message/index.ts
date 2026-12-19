@@ -35,10 +35,7 @@ Deno.serve(async (req) => {
         if (user) userId = user.id
       } catch (_) {}
     }
-    // Fallback for testing/debugging if x-user-id header is provided
-    if (!userId) userId = req.headers.get("x-user-id")
-    
-    if (!userId) return err("Unauthorized: Please provide Authorization or x-user-id", 401)
+    if (!userId) return err("Unauthorized: Valid Bearer token required", 401)
 
     const body = await req.json()
     const { to_user_id, message_type = "text", content, media_url, metadata } = body

@@ -39,8 +39,7 @@ Deno.serve(async (req) => {
       } catch (_) {}
     }
     
-    if (!userId) userId = req.headers.get("x-user-id")
-    if (!userId) return err("Unauthorized: Please provide Authorization", 401)
+    if (!userId) return err("Unauthorized: Valid Bearer token required", 401)
 
     // Parse Body
     const body = await req.json()
@@ -48,14 +47,13 @@ Deno.serve(async (req) => {
 
     if (!room_id) return err("Missing room_id", 400)
 
-    // First ensure the user is part of the room (either user_a or user_b for direct_rooms)
-    // NOTE: This logic assumes direct_rooms schema, can be expanded to chat_rooms if needed.
+    // First ensure the user is part of the room (either user_a or user_b for direct_chat_rooms)
     const { data: roomCheck, error: checkError } = await supabase
-      .from("direct_rooms")
+      .from("direct_chat_rooms")
       .select("id")
       .eq("id", room_id)
       .or(`user_a.eq.${userId},user_b.eq.${userId}`)
-      .single()
+      .maybeSingle()
 
     if (checkError || !roomCheck) {
        // fallback check for regular chat_rooms from property module if direct_rooms fails

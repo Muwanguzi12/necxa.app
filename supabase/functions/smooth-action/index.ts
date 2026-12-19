@@ -29,13 +29,14 @@ const supabase = createClient(
 // ============================================
 async function resolveUser(req: Request): Promise<string | null> {
   const authHeader = req.headers.get("Authorization")
-  if (authHeader?.startsWith("Bearer ")) {
-    try {
-      const { data: { user } } = await supabase.auth.getUser(authHeader.replace("Bearer ", ""))
-      if (user) return user.id
-    } catch (_) {}
-  }
-  return req.headers.get("x-user-id")
+  if (!authHeader?.startsWith("Bearer ")) return null
+  const jwt = authHeader.slice(7).trim()
+  if (!jwt) return null
+  try {
+    const { data: { user } } = await supabase.auth.getUser(jwt)
+    if (user?.id) return user.id
+  } catch (_) {}
+  return null
 }
 
 // ============================================

@@ -7,6 +7,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import '../app_state.dart';
 import '../models/user_persona_model.dart';
 import '../utils/necxa_user.dart';
+import 'commerce_service.dart';
 import 'local_db_service.dart';
 
 // ── Necxa Social Service — Lazy Sync Architecture ────────────────────────────
@@ -627,6 +628,7 @@ class SocialService {
 
     try {
       final cursor = force ? null : await localDb.getSyncCursor('shop');
+      var syncedFromEdge = false;
 
       // Try Redis-backed edge function first (fastest)
       try {
@@ -645,8 +647,20 @@ class SocialService {
             await localDb.saveListings(listings);
             await localDb.setSyncCursor('shop', listings.first['created_at']);
           }
+          syncedFromEdge = true;
         }
-      } catch (_) {}
+      } catch (edgeErr) {
+        debugPrint('[LazySync] Shop edge fetch fallback triggered: $edgeErr');
+      }
+
+      if (!syncedFromEdge) {
+        await _syncShopDirect(
+          localDb,
+          category: category,
+          sinceCursor: cursor,
+          limit: limit,
+        );
+      }
     } catch (e) {
       debugPrint('[LazySync] Shop sync error: $e');
     } finally {
@@ -661,6 +675,43 @@ class SocialService {
     return category == null
         ? _shopCache
         : await localDb.getCachedListings(limit: limit, category: category);
+  }
+
+  Future<void> _syncShopDirect(
+    LocalDbService localDb, {
+    String? category,
+    String? sinceCursor,
+    int limit = 30,
+  }) async {
+    var query = client
+        .from('listings')
+        .select(
+          'id, user_id, lister_id, title, description, price, price_ugx, '
+          'category, status, image_url, media_url, media_type, thumbnail_url, '
+          'photos, created_at, is_property_listing, '
+          'profiles:user_id(display_name:full_name, photo_url:avatar_url, trust_score, trust_score_tier)',
+        )
+        .inFilter('status', ['active', 'verified', 'pending'])
+        .or('is_property_listing.is.null,is_property_listing.eq.false');
+
+    if (category != null && category.isNotEmpty) {
+      query = query.eq('category', category.toUpperCase());
+    }
+    if (sinceCursor != null && sinceCursor.isNotEmpty) {
+      query = query.gt('created_at', sinceCursor);
+    }
+
+    final rows = List<Map<String, dynamic>>.from(
+      await query.order('created_at', ascending: false).limit(limit),
+    ).where(CommerceDashboardData.isProductListing).toList();
+
+    if (rows.isNotEmpty) {
+      await localDb.saveListings(rows);
+      if (category == null) {
+        await localDb.setSyncCursor('shop', rows.first['created_at']);
+      }
+      debugPrint('[Shop] Direct fallback synced ${rows.length} products.');
+    }
   }
 
   /// Pagination: fetch listings strictly older than [beforeTime]
@@ -1519,7 +1570,7 @@ class SocialService {
     }
   }
 
-  /// 🚀 NEURAL PULSE: Fetch real-time alerts from Redis
+  /// 🚀 NEURAL PULSE: Fetch real-time alerts from Redis (with RLS-protected Postgres fallback)
   Future<List<Map<String, dynamic>>> fetchNotifications({
     String? before,
     int limit = 30,
@@ -1533,31 +1584,73 @@ class SocialService {
         },
       );
 
-      if (response.status == 200 && response.data != null) {
+      if (response.status == 200 &&
+          response.data != null &&
+          response.data['success'] == true) {
         final List<dynamic> raw = response.data['data'] ?? [];
         return raw.cast<Map<String, dynamic>>();
       }
     } catch (e) {
-      debugPrint('Notification Fetch Error: $e');
+      debugPrint('Notification Edge Fetch Error (falling back to DB): $e');
     }
-    return [];
+
+    final currentUserId = client.auth.currentUser?.id;
+    if (currentUserId == null) return [];
+    try {
+      var query = client
+          .from('notifications')
+          .select('*')
+          .eq('user_id', currentUserId);
+      if (before != null && before.isNotEmpty) {
+        query = query.lt('created_at', before);
+      }
+      final rows = await query
+          .order('created_at', ascending: false)
+          .limit(limit);
+      return List<Map<String, dynamic>>.from(rows);
+    } catch (e) {
+      debugPrint('Notification Direct Fallback Error: $e');
+      return [];
+    }
   }
 
   Future<void> markNotificationRead(String notificationId) async {
-    await client.functions.invoke(
-      'clever-processor',
-      body: {
-        'action': 'mark-notification-read',
-        'payload': {'notification_id': notificationId},
-      },
-    );
+    try {
+      await client.functions.invoke(
+        'clever-processor',
+        body: {
+          'action': 'mark-notification-read',
+          'payload': {'notification_id': notificationId},
+        },
+      );
+      return;
+    } catch (_) {}
+
+    final currentUserId = client.auth.currentUser?.id;
+    if (currentUserId == null) return;
+    await client
+        .from('notifications')
+        .update({'is_read': true, 'read_at': DateTime.now().toIso8601String()})
+        .eq('id', notificationId)
+        .eq('user_id', currentUserId);
   }
 
   Future<void> markAllNotificationsRead() async {
-    await client.functions.invoke(
-      'clever-processor',
-      body: {'action': 'mark-all-notifications-read'},
-    );
+    try {
+      await client.functions.invoke(
+        'clever-processor',
+        body: {'action': 'mark-all-notifications-read'},
+      );
+      return;
+    } catch (_) {}
+
+    final currentUserId = client.auth.currentUser?.id;
+    if (currentUserId == null) return;
+    await client
+        .from('notifications')
+        .update({'is_read': true, 'read_at': DateTime.now().toIso8601String()})
+        .eq('user_id', currentUserId)
+        .eq('is_read', false);
   }
 
   Future<void> syncPendingActions() async {

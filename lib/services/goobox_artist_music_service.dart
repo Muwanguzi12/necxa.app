@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:universal_io/io.dart';
 import 'package:audioplayers/audioplayers.dart';
 import '../models/music_models.dart';
@@ -10,19 +11,18 @@ import '../models/music_models.dart';
 ///
 /// Under the strict project architecture, the primary Supabase database
 /// (lzdtrmjcwzalckszdzpt) does NOT store audio files or artist music tracks.
-/// Instead, all music audio, artwork, and track catalogs are stored and
-/// fetched directly from Goobox Supabase storage and endpoints.
+/// Instead, public track catalogs are read from Goobox CDN/anon endpoints and
+/// authenticated uploads/writes are proxied server-side via `clever-processor`
+/// so no service_role key is ever bundled inside the client binary.
 class GooboxArtistMusicService {
   GooboxArtistMusicService._internal() {
     _initAudioListeners();
   }
   static final GooboxArtistMusicService instance = GooboxArtistMusicService._internal();
 
-  // Goobox Supabase Configuration
+  // Public Goobox Storage Read Configuration (zero privileged keys in client!)
   static const String gooboxBaseUrl = 'https://anregykcgolpgxecfxej.supabase.co';
   static const String gooboxAnonKey = 'sb_publishable_KzEAI6a7Xvw-Jz-BqPQRRA_mn4iKnou';
-  static const String _gooboxServiceKey =
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFucmVneWtjZ29scGd4ZWNmeGVqIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDQ2MjU1NCwiZXhwIjoyMDk2MDM4NTU0fQ.519sxkeFrEL-zIyP2MM4kbSZ3sHHP7OY-uwXoDV7cnc';
   static const String storageBucket = 'ticket-attachments';
 
   // Audio Playback
@@ -223,27 +223,30 @@ class GooboxArtistMusicService {
     final cleanAudioName = 'track_${ts}_${_sanitizeFilename(title)}.$audioExt';
     final audioStoragePath = 'music/$artistId/$cleanAudioName';
 
-    // 1. Upload audio file bytes to Goobox Supabase storage
+    // 1. Upload audio file bytes securely via authenticated Edge Function proxy
     final audioBytes = await audioFile.readAsBytes();
-    final audioUploadUri =
-        Uri.parse('$gooboxBaseUrl/storage/v1/object/$storageBucket/$audioStoragePath');
-
-    final audioRes = await http.post(
-      audioUploadUri,
-      headers: {
-        'apikey': _gooboxServiceKey,
-        'Authorization': 'Bearer $_gooboxServiceKey',
-        'Content-Type': _mimeForExtension(audioExt),
-        'x-upsert': 'true',
+    final audioRes = await Supabase.instance.client.functions.invoke(
+      'clever-processor',
+      body: {
+        'action': 'artist-upload-music-asset',
+        'payload': {
+          'path': audioStoragePath,
+          'content_type': _mimeForExtension(audioExt),
+          'data_base64': base64Encode(audioBytes),
+        },
       },
-      body: audioBytes,
     );
 
-    if (audioRes.statusCode != 200 && audioRes.statusCode != 201) {
-      throw Exception('Failed to upload audio to Goobox Supabase: ${audioRes.body}');
+    final audioData = audioRes.data;
+    if (audioRes.status < 200 ||
+        audioRes.status >= 300 ||
+        audioData is! Map ||
+        audioData['success'] != true) {
+      throw Exception('Failed to upload audio via secure backend proxy');
     }
 
     final publicAudioUrl =
+        audioData['public_url']?.toString() ??
         '$gooboxBaseUrl/storage/v1/object/public/$storageBucket/$audioStoragePath';
 
     // 2. Upload cover artwork if provided
@@ -253,22 +256,26 @@ class GooboxArtistMusicService {
         final coverExt = coverFile.path.split('.').last.toLowerCase();
         final coverStoragePath = 'music/$artistId/cover_$ts.$coverExt';
         final coverBytes = await coverFile.readAsBytes();
-        final coverUploadUri =
-            Uri.parse('$gooboxBaseUrl/storage/v1/object/$storageBucket/$coverStoragePath');
 
-        final coverRes = await http.post(
-          coverUploadUri,
-          headers: {
-            'apikey': _gooboxServiceKey,
-            'Authorization': 'Bearer $_gooboxServiceKey',
-            'Content-Type': _mimeForExtension(coverExt),
-            'x-upsert': 'true',
+        final coverRes = await Supabase.instance.client.functions.invoke(
+          'clever-processor',
+          body: {
+            'action': 'artist-upload-music-asset',
+            'payload': {
+              'path': coverStoragePath,
+              'content_type': _mimeForExtension(coverExt),
+              'data_base64': base64Encode(coverBytes),
+            },
           },
-          body: coverBytes,
         );
 
-        if (coverRes.statusCode == 200 || coverRes.statusCode == 201) {
+        final coverData = coverRes.data;
+        if (coverRes.status >= 200 &&
+            coverRes.status < 300 &&
+            coverData is Map &&
+            coverData['success'] == true) {
           publicCoverUrl =
+              coverData['public_url']?.toString() ??
               '$gooboxBaseUrl/storage/v1/object/public/$storageBucket/$coverStoragePath';
         }
       } catch (e) {
@@ -290,57 +297,30 @@ class GooboxArtistMusicService {
       usageCount: 0,
     );
 
-    // 4. Update the artist's catalog in Goobox storage
+    // 4. Update artist + global discovery catalogs via authenticated proxy
     try {
       final existingTracks = await fetchArtistTracks(artistId, forceRefresh: true);
       final updatedTracks = [newTrack, ...existingTracks];
-
-      await _saveCatalogToStorage(
-        'music/$artistId/catalog.json',
-        updatedTracks.map((t) => _trackToJson(t)).toList(),
+      final res = await Supabase.instance.client.functions.invoke(
+        'clever-processor',
+        body: {
+          'action': 'artist-update-music-catalog',
+          'payload': {
+            'track': _trackToJson(newTrack),
+            'artist_catalog': updatedTracks.map((t) => _trackToJson(t)).toList(),
+            'update_global': true,
+          },
+        },
       );
-
-      _artistCache[artistId] = updatedTracks;
+      if (res.status >= 200 && res.status < 300) {
+        _artistCache[artistId] = updatedTracks;
+        _globalDiscoveryCache = null;
+      }
     } catch (e) {
-      debugPrint('[GooboxMusic] Error saving artist catalog: $e');
-    }
-
-    // 5. Update global discovery catalog in Goobox storage
-    try {
-      final existingGlobal = await fetchDiscoveryTracks(forceRefresh: true);
-      final updatedGlobal = [newTrack, ...existingGlobal];
-
-      await _saveCatalogToStorage(
-        'music/global_catalog.json',
-        updatedGlobal.map((t) => _trackToJson(t)).toList(),
-      );
-
-      _globalDiscoveryCache = updatedGlobal;
-    } catch (e) {
-      debugPrint('[GooboxMusic] Error saving global discovery catalog: $e');
+      debugPrint('[GooboxMusic] Error saving artist catalog via proxy: $e');
     }
 
     return newTrack;
-  }
-
-  Future<void> _saveCatalogToStorage(String path, List<Map<String, dynamic>> items) async {
-    final uri = Uri.parse('$gooboxBaseUrl/storage/v1/object/$storageBucket/$path');
-    final body = jsonEncode(items);
-
-    final res = await http.post(
-      uri,
-      headers: {
-        'apikey': _gooboxServiceKey,
-        'Authorization': 'Bearer $_gooboxServiceKey',
-        'Content-Type': 'application/json',
-        'x-upsert': 'true',
-      },
-      body: body,
-    );
-
-    if (res.statusCode != 200 && res.statusCode != 201) {
-      debugPrint('[GooboxMusic] Notice updating $path (${res.statusCode}): ${res.body}');
-    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -408,28 +388,22 @@ class GooboxArtistMusicService {
     required Map<String, dynamic> payload,
   }) async {
     try {
-      // Add to artist catalog
       final existingTracks = await fetchArtistTracks(artistId, forceRefresh: true);
       final newTrack = MusicTrack.fromJson(payload);
       final updatedTracks = [newTrack, ...existingTracks];
-      await _saveCatalogToStorage(
-        'music/$artistId/catalog.json',
-        updatedTracks.map(_trackToJson).toList(),
+      await Supabase.instance.client.functions.invoke(
+        'clever-processor',
+        body: {
+          'action': 'artist-update-music-catalog',
+          'payload': {
+            'track': _trackToJson(newTrack),
+            'artist_catalog': updatedTracks.map(_trackToJson).toList(),
+            'update_global': true,
+          },
+        },
       );
       _artistCache[artistId] = updatedTracks;
-
-      // Add to global discovery catalog
-      try {
-        final existingGlobal = await fetchDiscoveryTracks(forceRefresh: true);
-        final updatedGlobal = [newTrack, ...existingGlobal];
-        await _saveCatalogToStorage(
-          'music/global_catalog.json',
-          updatedGlobal.map(_trackToJson).toList(),
-        );
-        _globalDiscoveryCache = updatedGlobal;
-      } catch (e) {
-        debugPrint('[GooboxMusic] Notice updating global catalog: $e');
-      }
+      _globalDiscoveryCache = null;
     } catch (e) {
       debugPrint('[GooboxMusic] registerDistributorTrack error: $e');
       rethrow;

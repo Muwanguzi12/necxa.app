@@ -119,29 +119,47 @@ class _CreatorChatListScreenState extends State<CreatorChatListScreen>
 
         final convos = widget.state.creatorConversations;
         if (convos.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+          return RefreshIndicator(
+            color: const Color(0xFF00E5FF),
+            onRefresh: () =>
+                widget.state.fetchCreatorConversations(force: true),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               children: [
-                Icon(Icons.forum_outlined, size: 60, color: C.dim),
-                const SizedBox(height: 16),
-                Text(
-                  'NO CREATOR INTERACTIONS YET',
-                  style: syne(sz: 12, c: C.dim, ls: 1),
+                SizedBox(
+                  height: MediaQuery.sizeOf(context).height * 0.6,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.forum_outlined, size: 60, color: C.dim),
+                        const SizedBox(height: 16),
+                        Text(
+                          'NO CREATOR INTERACTIONS YET',
+                          style: syne(sz: 12, c: C.dim, ls: 1),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
           );
         }
 
-        return ListView.separated(
-          padding: const EdgeInsets.all(20),
-          itemCount: convos.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 12),
-          itemBuilder: (context, i) {
-            final room = convos[i];
-            return _CreatorChatTile(room: room, state: widget.state);
-          },
+        return RefreshIndicator(
+          color: const Color(0xFF00E5FF),
+          onRefresh: () => widget.state.fetchCreatorConversations(force: true),
+          child: ListView.separated(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(20),
+            itemCount: convos.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 12),
+            itemBuilder: (context, i) {
+              final room = convos[i];
+              return _CreatorChatTile(room: room, state: widget.state);
+            },
+          ),
         );
       },
     );

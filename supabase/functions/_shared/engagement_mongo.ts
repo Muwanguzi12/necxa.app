@@ -1,5 +1,5 @@
-import { MongoClient, ObjectId } from "npm:mongodb"
-import type { Db } from "npm:mongodb"
+import { MongoClient, ObjectId } from "npm:mongodb@6.12.0"
+import type { Db } from "npm:mongodb@6.12.0"
 
 export type EngagementEntityType = "post" | "product"
 

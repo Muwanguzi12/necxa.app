@@ -36,15 +36,32 @@ const supabase = createClient(
   { auth: { autoRefreshToken: false, persistSession: false } }
 )
 
-// 📦 GOOBOX SUPPORT BACKEND: Cross-cloud connection for human review & support responses
+// 📦 GOOBOX SUPPORT & MUSIC STORAGE BACKEND (configured via Supabase Secrets)
 const GOOBOX_URL = Deno.env.get("GOOBOX_SUPABASE_URL") || "https://anregykcgolpgxecfxej.supabase.co";
-const GOOBOX_KEY = Deno.env.get("GOOBOX_SERVICE_ROLE_KEY") || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFucmVneWtjZ29scGd4ZWNmeGVqIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MDQ2MjU1NCwiZXhwIjoyMDk2MDM4NTU0fQ.519sxkeFrEL-zIyP2MM4kbSZ3sHHP7OY-uwXoDV7cnc";
+const GOOBOX_KEY = Deno.env.get("GOOBOX_SERVICE_ROLE_KEY")?.trim() || "";
+const GOOBOX_SHARED_SECRET = Deno.env.get("GOOBOX_SHARED_SECRET")?.trim() || "";
 
-const goobox = createClient(
-  GOOBOX_URL,
-  GOOBOX_KEY,
-  { auth: { autoRefreshToken: false, persistSession: false } }
-);
+const goobox = GOOBOX_KEY
+  ? createClient(GOOBOX_URL, GOOBOX_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    })
+  : null;
+
+async function sha256Bytes(value: string): Promise<Uint8Array> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return new Uint8Array(digest);
+}
+
+async function constantTimeSecretsMatch(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const [da, db] = await Promise.all([sha256Bytes(a), sha256Bytes(b)]);
+  let diff = 0;
+  for (let i = 0; i < da.length; i++) diff |= da[i] ^ db[i];
+  return diff === 0;
+}
 
 // 🚀 UPSTASH REDIS: Hyper-Performance Feed Layer
 const REDIS_URL = Deno.env.get("UPSTASH_REDIS_REST_URL") ?? "";
@@ -1586,39 +1603,41 @@ async function handleSubmitReport(userId: string, payload: any) {
       updated_at: new Date().toISOString(),
     };
 
-    let { data: ticket, error: ticketErr } = await goobox
-      .from('support_tickets')
-      .insert(ticketPayload)
-      .select('id')
-      .single();
-
-    if (ticketErr && (ticketErr.code === '23514' || ticketErr.message?.includes('source_check'))) {
-      console.warn("[Goobox Sync] source='report' hit check constraint; falling back to source='portal'");
-      const fallback = await goobox
+    if (goobox) {
+      let { data: ticket, error: ticketErr } = await goobox
         .from('support_tickets')
-        .insert({ ...ticketPayload, source: 'portal' })
+        .insert(ticketPayload)
         .select('id')
         .single();
-      ticket = fallback.data;
-      ticketErr = fallback.error;
-    }
 
-    if (!ticketErr && ticket) {
-      gooboxTicketId = ticket.id;
-      // Insert structured message with media attachments so moderators see full context
-      await goobox.from('ticket_messages').insert({
-        ticket_id: ticket.id,
-        sender_type: 'customer',
-        sender: `${reporterName} <${reporterEmail}>`,
-        body: desc,
-        body_html: descHtml,
-        attachments,
-        direction: 'inbound',
-        created_at: new Date().toISOString(),
-      });
-      console.log(`[Goobox Sync] Report mirrored to Goobox ticket: ${gooboxTicketId} with ${attachments.length} attachments`);
-    } else if (ticketErr) {
-      console.warn("[Goobox Sync] Ticket insert warning:", ticketErr.message, ticketErr.code);
+      if (ticketErr && (ticketErr.code === '23514' || ticketErr.message?.includes('source_check'))) {
+        console.warn("[Goobox Sync] source='report' hit check constraint; falling back to source='portal'");
+        const fallback = await goobox
+          .from('support_tickets')
+          .insert({ ...ticketPayload, source: 'portal' })
+          .select('id')
+          .single();
+        ticket = fallback.data;
+        ticketErr = fallback.error;
+      }
+
+      if (!ticketErr && ticket) {
+        gooboxTicketId = ticket.id;
+        // Insert structured message with media attachments so moderators see full context
+        await goobox.from('ticket_messages').insert({
+          ticket_id: ticket.id,
+          sender_type: 'customer',
+          sender: `${reporterName} <${reporterEmail}>`,
+          body: desc,
+          body_html: descHtml,
+          attachments,
+          direction: 'inbound',
+          created_at: new Date().toISOString(),
+        });
+        console.log(`[Goobox Sync] Report mirrored to Goobox ticket: ${gooboxTicketId} with ${attachments.length} attachments`);
+      } else if (ticketErr) {
+        console.warn("[Goobox Sync] Ticket insert warning:", ticketErr.message, ticketErr.code);
+      }
     }
   } catch (gbErr) {
     console.warn("[Goobox Sync] Could not mirror report to Goobox:", gbErr);
@@ -1820,57 +1839,59 @@ async function handleCreateSupportTicket(userId: string, payload: any) {
 
   // 1. Create ticket in Goobox
   let gooboxTicketId: string | null = null;
-  try {
-    const ticketPayload = {
-      subject: subject.slice(0, 200),
-      snippet: message.slice(0, 120),
-      status: 'open',
-      priority,
-      source: 'in_app',
-      inbox: 'support@necxa.uk',
-      sender: `${userName} <${userEmail}>`,
-      necxa_user_id: userId,
-      customer_name: userName,
-      customer_email: userEmail,
-      customer_phone: profile?.phone || null,
-      verified: true,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+  if (goobox) {
+    try {
+      const ticketPayload = {
+        subject: subject.slice(0, 200),
+        snippet: message.slice(0, 120),
+        status: 'open',
+        priority,
+        source: 'in_app',
+        inbox: 'support@necxa.uk',
+        sender: `${userName} <${userEmail}>`,
+        necxa_user_id: userId,
+        customer_name: userName,
+        customer_email: userEmail,
+        customer_phone: profile?.phone || null,
+        verified: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
 
-    let { data: ticket, error: ticketErr } = await goobox
-      .from('support_tickets')
-      .insert(ticketPayload)
-      .select('id')
-      .single();
-
-    if (ticketErr && (ticketErr.code === '23514' || ticketErr.message?.includes('source_check'))) {
-      console.warn("[CreateTicket] source='in_app' hit check constraint; falling back to source='portal'");
-      const fallback = await goobox
+      let { data: ticket, error: ticketErr } = await goobox
         .from('support_tickets')
-        .insert({ ...ticketPayload, source: 'portal' })
+        .insert(ticketPayload)
         .select('id')
         .single();
-      ticket = fallback.data;
-      ticketErr = fallback.error;
-    }
 
-    if (!ticketErr && ticket) {
-      gooboxTicketId = ticket.id;
-      await goobox.from('ticket_messages').insert({
-        ticket_id: ticket.id,
-        sender_type: 'customer',
-        sender: `${userName} <${userEmail}>`,
-        body: `[Category: ${category}]\n\n${message}`,
-        direction: 'inbound',
-        created_at: new Date().toISOString(),
-      });
-      console.log(`[CreateTicket] Ticket created in Goobox: ${gooboxTicketId}`);
-    } else if (ticketErr) {
-      console.warn("[CreateTicket] Goobox ticket insert failed:", ticketErr.message, ticketErr.code);
+      if (ticketErr && (ticketErr.code === '23514' || ticketErr.message?.includes('source_check'))) {
+        console.warn("[CreateTicket] source='in_app' hit check constraint; falling back to source='portal'");
+        const fallback = await goobox
+          .from('support_tickets')
+          .insert({ ...ticketPayload, source: 'portal' })
+          .select('id')
+          .single();
+        ticket = fallback.data;
+        ticketErr = fallback.error;
+      }
+
+      if (!ticketErr && ticket) {
+        gooboxTicketId = ticket.id;
+        await goobox.from('ticket_messages').insert({
+          ticket_id: ticket.id,
+          sender_type: 'customer',
+          sender: `${userName} <${userEmail}>`,
+          body: `[Category: ${category}]\n\n${message}`,
+          direction: 'inbound',
+          created_at: new Date().toISOString(),
+        });
+        console.log(`[CreateTicket] Ticket created in Goobox: ${gooboxTicketId}`);
+      } else if (ticketErr) {
+        console.warn("[CreateTicket] Goobox ticket insert failed:", ticketErr.message, ticketErr.code);
+      }
+    } catch (gbErr) {
+      console.warn("[CreateTicket] Goobox error:", gbErr);
     }
-  } catch (gbErr) {
-    console.warn("[CreateTicket] Goobox error:", gbErr);
   }
 
   // 2. Create or get Necxa support chat room with support metadata
@@ -1934,6 +1955,7 @@ async function handleForwardSupportMessage(userId: string, payload: any) {
 
   if (!message) return err("message is required");
   if (!ticketId) return json({ success: true, forwarded: false, reason: "no ticket_id — skipping forward" });
+  if (!goobox) return json({ success: true, forwarded: false, reason: "support backend unconfigured" });
 
   const { data: profile } = await supabase
     .from('profiles').select('full_name, email').eq('id', userId).maybeSingle();
@@ -1969,6 +1991,10 @@ async function handleForwardSupportMessage(userId: string, payload: any) {
  * new Goobox agent replies that haven't been delivered to the user's chat yet.
  */
 async function handleFetchUserSupportMessages(userId: string) {
+  if (!goobox) {
+    return json({ success: true, tickets: [] });
+  }
+
   try {
     const { data: tickets, error } = await goobox
       .from('support_tickets')
@@ -2460,16 +2486,124 @@ async function hydrateTracks(redis: any, ids: string[]) {
 }
 
 
+/**
+ * AUTHENTICATED ARTIST MUSIC PROXY (Goobox Storage)
+ * Keeps Goobox service credentials strictly on the server while verifying
+ * the caller's Supabase JWT and enforcing path & size boundaries.
+ */
+async function handleArtistUploadMusicAsset(userId: string, payload: any) {
+  if (!goobox) return err("Music storage backend not configured", 503);
+  const { path, content_type, data_base64 } = payload ?? {};
+  const cleanPath = String(path ?? "").trim();
+  const allowedPrefix = `music/${userId}/`;
+  if (!cleanPath.startsWith(allowedPrefix) || cleanPath.includes("..")) {
+    return err("Forbidden storage path", 403);
+  }
+  const cleanBase64 = typeof data_base64 === "string" ? data_base64.trim() : "";
+  if (!cleanBase64) return err("data_base64 required");
+  if (cleanBase64.length > 28 * 1024 * 1024) {
+    return err("Asset exceeds maximum allowed size", 413);
+  }
+  const bin = atob(cleanBase64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+  const safeContentType =
+    typeof content_type === "string" &&
+      (content_type.startsWith("audio/") || content_type.startsWith("image/"))
+      ? content_type
+      : "application/octet-stream";
+
+  const { error: uploadErr } = await goobox.storage
+    .from("ticket-attachments")
+    .upload(cleanPath, bytes, {
+      contentType: safeContentType,
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    console.error("[Music Upload Proxy] Storage error:", uploadErr.message);
+    return err("Failed to store media asset", 500);
+  }
+
+  return json({
+    success: true,
+    public_url: `${GOOBOX_URL}/storage/v1/object/public/ticket-attachments/${cleanPath}`,
+  });
+}
+
+async function handleArtistSaveMusicCatalog(userId: string, payload: any) {
+  if (!goobox) return err("Music storage backend not configured", 503);
+  const { track, artist_catalog, update_global = true } = payload ?? {};
+  if (!track || typeof track !== "object") {
+    return err("track payload required");
+  }
+
+  const artistPath = `music/${userId}/catalog.json`;
+  const existingArtist = Array.isArray(artist_catalog) ? artist_catalog : null;
+  let mergedArtist = existingArtist;
+
+  if (!mergedArtist) {
+    try {
+      const res = await fetch(
+        `${GOOBOX_URL}/storage/v1/object/public/ticket-attachments/${artistPath}?t=${Date.now()}`,
+      );
+      const current = res.ok ? await res.json() : [];
+      const list = Array.isArray(current) ? current : [];
+      mergedArtist = [
+        track,
+        ...list.filter((t: any) => t?.sound_id !== track.sound_id),
+      ];
+    } catch {
+      mergedArtist = [track];
+    }
+  }
+
+  await goobox.storage
+    .from("ticket-attachments")
+    .upload(
+      artistPath,
+      new TextEncoder().encode(JSON.stringify(mergedArtist)),
+      { contentType: "application/json", upsert: true },
+    );
+
+  if (update_global) {
+    try {
+      const res = await fetch(
+        `${GOOBOX_URL}/storage/v1/object/public/ticket-attachments/music/global_catalog.json?t=${Date.now()}`,
+      );
+      const current = res.ok ? await res.json() : [];
+      const list = Array.isArray(current) ? current : [];
+      const mergedGlobal = [
+        track,
+        ...list.filter((t: any) => t?.sound_id !== track.sound_id),
+      ];
+      await goobox.storage
+        .from("ticket-attachments")
+        .upload(
+          "music/global_catalog.json",
+          new TextEncoder().encode(JSON.stringify(mergedGlobal)),
+          { contentType: "application/json", upsert: true },
+        );
+    } catch (e) {
+      console.warn("[Music Catalog Proxy] Global catalog update skipped:", e);
+    }
+  }
+
+  return json({ success: true, catalog: mergedArtist });
+}
+
 // ============================================
 // MAIN ROUTER
 // ============================================
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  
+
   try {
     const authHeader = req.headers.get("Authorization");
-    const { data: { user } } = await supabase.auth.getUser(authHeader?.replace("Bearer ", "") || "");
+    const jwt = authHeader?.replace(/^Bearer\s+/i, "").trim() || "";
+    const { data: { user } } = await supabase.auth.getUser(jwt);
     const userId = user?.id;
     const body = await req.json() as { action: string; payload?: Record<string, unknown> };
     const { payload = {} } = body;
@@ -2486,8 +2620,20 @@ Deno.serve(async (req: Request) => {
       return handleDiagnoseEngagement(user);
     }
 
-    // sync-support-response is invoked by Goobox backend webhooks/admins
+    // sync-support-response is invoked by Goobox backend webhooks/admins —
+    // must authenticate using GOOBOX_SHARED_SECRET (constant-time) or valid user JWT.
     if (action === "sync-support-response") {
+      const providedSecret =
+        req.headers.get("x-goobox-secret")?.trim() ||
+        req.headers.get("x-webhook-secret")?.trim() ||
+        "";
+      const secretValid = await constantTimeSecretsMatch(
+        providedSecret,
+        GOOBOX_SHARED_SECRET,
+      );
+      if (!secretValid && !userId) {
+        return err("Unauthorized webhook caller", 401);
+      }
       return handleSyncSupportResponse(payload);
     }
 
@@ -2521,10 +2667,13 @@ Deno.serve(async (req: Request) => {
       case "sync-music-library":   return handleSyncMusicLibrary();
       case "fetch-music-discovery":return handleFetchMusicDiscovery();
       case "search-music":         return handleSearchMusic(payload);
+      case "artist-upload-music-asset":
+        return handleArtistUploadMusicAsset(userId, payload);
+      case "artist-update-music-catalog":
+        return handleArtistSaveMusicCatalog(userId, payload);
       case "search-listings":      return handleSearchListings(payload);
       case "not-interested":       return handleNotInterested(userId, payload);
       case "report-content":       return handleSubmitReport(userId, payload);
-      case "sync-support-response":return handleSyncSupportResponse(payload);
       case "fetch-user-support":
       case "fetch-support":
         return handleFetchUserSupportMessages(userId);
@@ -2538,8 +2687,7 @@ Deno.serve(async (req: Request) => {
       default:                     return err(`Unknown action: "${rawAction}"`);
     }
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error("Viral Engine Panic:", msg);
-    return err(`Viral Engine Panicked: ${msg}`, 500);
+    console.error("Viral Engine Error:", e);
+    return err("Internal processing error", 500);
   }
 });

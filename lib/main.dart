@@ -20,6 +20,7 @@ import 'screens/sound_settings_screen.dart';
 import 'screens/privacy_security_screen.dart';
 import 'screens/device_health_screen.dart';
 import 'services/device_health_service.dart';
+import 'services/app_security_service.dart';
 import 'widgets/gift_float.dart';
 import 'screens/artist_auth_screen.dart';
 import 'screens/creator_chat_list_screen.dart';

@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { MongoClient } from "npm:mongodb"
+import { MongoClient } from "npm:mongodb@6.12.0"
 import { decode } from "https://deno.land/std@0.168.0/encoding/base64.ts"
 
 const MONGO_URI = Deno.env.get('MONGO_URI')

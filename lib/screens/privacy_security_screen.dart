@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../theme.dart';
 import '../app_state.dart';
+import '../services/app_security_service.dart';
 import 'policies_screen.dart';
 import '../utils/error_handler.dart';
 
@@ -16,9 +17,28 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
   final bool _biometricsEnabled = true;
   bool _escrowLock = true;
   final bool _twoFactorAuth = false;
+  final AppSecurityService _security = AppSecurityService.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _security.addListener(_onSecurityChanged);
+    _security.refreshPosture();
+  }
+
+  @override
+  void dispose() {
+    _security.removeListener(_onSecurityChanged);
+    super.dispose();
+  }
+
+  void _onSecurityChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
+    final posture = _security.posture;
     return Scaffold(
       backgroundColor: C.bg,
       appBar: AppBar(
@@ -39,6 +59,71 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
+            _sectionHeader('NECXA SHIELD POSTURE'),
+            Container(
+              padding: const EdgeInsets.all(14),
+              margin: const EdgeInsets.only(bottom: 14),
+              decoration: BoxDecoration(
+                color: C.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: posture.hasRiskIndicator
+                      ? Colors.orangeAccent.withValues(alpha: 0.5)
+                      : C.green.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        posture.hasRiskIndicator
+                            ? Icons.warning_amber_rounded
+                            : Icons.verified_user_rounded,
+                        color: posture.hasRiskIndicator
+                            ? Colors.orangeAccent
+                            : C.green,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          posture.hasRiskIndicator
+                              ? 'Security Notice: Custom/Debug Environment Detected'
+                              : 'Protected: RLS + JWT + TLS + Encrypted Backups Disabled',
+                          style: dm(
+                            sz: 13,
+                            w: FontWeight.w700,
+                            c: C.text,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Signed-in sessions are cryptographically checked server-side, chat & wallet ledgers are protected by Postgres RLS, and cloud/USB app data backups are disabled.',
+                    style: dm(sz: 11, c: C.dim, h: 1.4),
+                  ),
+                ],
+              ),
+            ),
+            _toggleTile(
+              'Screen Capture Shield',
+              'Block screenshots & screen recording on Vault Lock, Payment & Privacy screens',
+              _security.screenCaptureShieldEnabled,
+              (v) async {
+                await _security.setScreenCaptureShieldEnabled(v);
+                await _security.syncScreenProtection(
+                  isAppLocked: widget.state.isAppLocked,
+                  currentScreen: widget.state.screen,
+                );
+              },
+              Icons.screenshot_monitor_outlined,
+            ),
+
+            const SizedBox(height: 28),
             _sectionHeader('IDENTITY INFRASTRUCTURE'),
             _toggleTile(
               'Biometric Auth', 

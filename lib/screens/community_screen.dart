@@ -623,6 +623,11 @@ class _CommunityScreenState extends State<CommunityScreen> {
             accent: const Color(0xFFFF5267),
             onTap: _toggleLiveOverlay,
           ),
+          _desktopNavButton(
+            icon: Icons.notifications_none_rounded,
+            label: 'Social & Alerts',
+            onTap: () => widget.state.go('creator-chat-list'),
+          ),
           const Spacer(),
           SizedBox(
             width: double.infinity,
@@ -954,6 +959,51 @@ class _CommunityScreenState extends State<CommunityScreen> {
                   border: Border.all(color: C.text.withValues(alpha: 0.1)),
                 ),
                 child: Icon(Icons.search_rounded, color: C.text, size: 18),
+              ),
+            ),
+            const SizedBox(width: 8),
+            GestureDetector(
+              onTap: () => widget.state.go('creator-chat-list'),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: C.text.withValues(alpha: 0.1)),
+                    ),
+                    child: Icon(
+                      Icons.notifications_none_rounded,
+                      color: C.text,
+                      size: 18,
+                    ),
+                  ),
+                  if (widget.state.unreadNotificationCount > 0)
+                    Positioned(
+                      top: -2,
+                      right: -2,
+                      child: Container(
+                        constraints: const BoxConstraints(minWidth: 16),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: C.red,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          widget.state.unreadNotificationCount > 99
+                              ? '99+'
+                              : '${widget.state.unreadNotificationCount}',
+                          textAlign: TextAlign.center,
+                          style: dm(sz: 9, c: C.text, w: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],

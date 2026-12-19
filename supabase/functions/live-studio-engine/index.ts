@@ -1,5 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { MongoClient, ObjectId, type Db } from "npm:mongodb";
+import { MongoClient, ObjectId, type Db } from "npm:mongodb@6.12.0";
 import { AccessToken } from "npm:livekit-server-sdk";
 import { createClient } from "npm:@supabase/supabase-js";
 

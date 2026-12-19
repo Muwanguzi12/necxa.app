@@ -72,113 +72,69 @@ Deno.serve(async (req) => {
 
   try {
     // ============================================
-    // AUTHENTICATION - Support multiple auth methods
+    // AUTHENTICATION - Verified Supabase JWT only
     // ============================================
     let userId: string | null = null
     let userEmail: string | null = null
-    let authDebugInfo = "No info"
-    let isSdkAuth = false
-    
+
     const authHeader = req.headers.get("Authorization")
-    const apiKey = req.headers.get("apikey") || req.headers.get("x-api-key")
     const reqContentType = req.headers.get("content-type") || ""
 
-    // 1. SDK API Key Authentication
-    if (apiKey && apiKey.startsWith("pk_")) {
-       isSdkAuth = true
-       authDebugInfo = "Authenticated via Shield SDK API Key"
-       // Fallback mock user if absolutely necessary for insertion without token (edge cases)
-    }
-    
-    // 2. Native Bearer Token Authentication
-    if (!isSdkAuth && authHeader && authHeader.startsWith("Bearer ")) {
+    if (authHeader && authHeader.startsWith("Bearer ")) {
       try {
-        const jwt = authHeader.replace("Bearer ", "")
+        const jwt = authHeader.slice(7).trim()
         const { data: { user }, error } = await supabaseAdmin.auth.getUser(jwt)
-        
-        if (!error && user) {
+        if (!error && user?.id) {
           userId = user.id
-          userEmail = user.email
-          authDebugInfo = "Successfully unpacked JWT"
+          userEmail = user.email ?? null
         } else {
-           console.error("JWT decoding error:", error)
-           authDebugInfo = `JWT Invalid or Expired: ${error?.message}`
+          console.warn("listing-create JWT invalid:", error?.message)
         }
       } catch (e) {
-        console.error("Auth verification failed:", e)
-        authDebugInfo = `Auth Exception: ${e.message}`
-      }
-    } else if (!isSdkAuth && !authHeader) {
-       authDebugInfo = "No 'Authorization' header found starting with 'Bearer '"
-    }
-    
-    // 3. Fallback: Check headers for simple context overrides
-    if (!userId) {
-      const xUserId = req.headers.get("x-user-id")
-      if (xUserId) {
-        userId = xUserId
-        authDebugInfo = "Bypassed with x-user-id"
+        console.error("listing-create auth verification failed:", e)
       }
     }
-    
-    let jsonPayload: any = null
 
-    // 4. Fallback: Try decoding formData or JSON for profile_id / userId
-    // 4. Fallback: Try decoding formData or JSON for profile_id / userId
     if (!userId) {
-      if (reqContentType.includes("application/json")) {
-        try {
-           const clonedReq = req.clone()
-           jsonPayload = await clonedReq.json()
-           if (jsonPayload.userId) userId = jsonPayload.userId
-           if (jsonPayload.profile_id) userId = jsonPayload.profile_id // alias
-        } catch (e) {
-           authDebugInfo += " | JSON parsed err"
-        }
-      } else {
-        try {
-          const clonedReq = req.clone() 
-          const formData = await clonedReq.formData()
-          const profileId = formData.get("profile_id") as string
-          if (profileId) {
-             userId = profileId // Direct mapping to profile ID
-             authDebugInfo = `Recovered via profile_id (${profileId})`
-          }
-        } catch (e) {
-          authDebugInfo += ` | FormData parse error: ${e.message}`
-        }
-      }
+      return err("Unauthorized: Valid signed-in session required", 401)
     }
+
+    let jsonPayload: any = null
 
     // ============================================
     // ROUTING: JSON vs MULTIPART FORMS
     // ============================================
-    
+
     if (reqContentType.includes("application/json")) {
       const payload = jsonPayload || await req.json()
-      
+
       // Mode A: Basic Listing Creation (from SocialService.createListing)
-      if (payload.userId && payload.title && payload.price && !payload.imageBase64) {
+      if (payload.title && payload.price !== undefined && !payload.imageBase64) {
         const {
-          userId, title, description, price, category, media_url,
+          title, description, price, category, media_url,
           media_type, photos, status, ai_verification, ai_score, ai_description
         } = payload;
-        
+
+        const parsedPrice = Number.parseInt(String(price), 10);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+          return err("Valid non-negative price required", 400);
+        }
+
         const { data: listing, error: listErr } = await supabaseAdmin
           .from("listings")
           .insert({
             user_id: userId,
-            lister_id: userId, // Standardized
-            title,
-            description,
-            price: parseInt(price.toString()),
-            price_ugx: parseInt(price.toString()), // Standardized
+            lister_id: userId, // Standardized to verified JWT owner
+            title: String(title).slice(0, 200),
+            description: description ? String(description).slice(0, 5000) : null,
+            price: parsedPrice,
+            price_ugx: parsedPrice, // Standardized
             category: category || "OTHER",
             status: status || "active",
             image_url: media_url,
             media_url: media_url, // Standardized
             media_type: media_type || "image",
-            photos: photos || [],
+            photos: Array.isArray(photos) ? photos.slice(0, 12) : [],
             is_verified: true,
             ai_verification: ai_verification || null,
             ai_score: ai_score ?? ai_verification?.score ?? null,
@@ -189,7 +145,7 @@ Deno.serve(async (req) => {
 
         if (listErr) {
           console.error("Listing JSON creation error:", listErr);
-          return err(`Listing creation failed: ${listErr.message}`, 500);
+          return err("Listing creation failed", 500);
         }
 
         return json({
@@ -201,9 +157,7 @@ Deno.serve(async (req) => {
 
       // Mode B: Necxa Proprietary Listing Image Validator (Legacy/External)
       if (payload.title && payload.imageBase64) {
-         if (!isSdkAuth && !userId) return err(`Unauthorized: Missing or invalid authentication. Debug: ${authDebugInfo}`, 401)
-
-         const { title, type } = payload
+         const { title } = payload
 
          // Cloudflare Workers AI Listing Authenticity Scanner
          let score = 80;
@@ -237,11 +191,6 @@ Deno.serve(async (req) => {
            score
          })
       }
-    }
-
-    // If we've passed the generic JSON modules, we require absolute native user ID context!
-    if (!userId) {
-      return err(`Unauthorized: Missing or invalid authentication. Debug: ${authDebugInfo}`, 401)
     }
 
     // ============================================
@@ -774,7 +723,7 @@ Deno.serve(async (req) => {
 
   } catch (e) {
     console.error("listing-create error:", e)
-    return err(`Server error: ${e.message} - ${JSON.stringify(e)}`, 500, "utility_provider_unavailable")
+    return err("Internal listing processing error", 500, "utility_provider_unavailable")
   }
 })
 

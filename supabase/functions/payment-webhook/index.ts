@@ -110,17 +110,22 @@ Deno.serve(async (req: Request) => {
     let provider: "MTN_MOMO" | "AIRTEL_MONEY" | null = null;
     let verified = false;
 
+    const sandbox = Deno.env.get("PAYMENT_SANDBOX_MODE") === "true";
+
     if (mtnSig) {
       provider = "MTN_MOMO";
       const secret = Deno.env.get("MTN_WEBHOOK_SECRET") ?? "";
-      verified = secret ? await verifyHmac(rawBody, mtnSig, secret) : true; // skip if no secret (sandbox)
+      verified = secret
+        ? await verifyHmac(rawBody, mtnSig, secret)
+        : sandbox;
     } else if (airtelSig) {
       provider = "AIRTEL_MONEY";
       const secret = Deno.env.get("AIRTEL_WEBHOOK_SECRET") ?? "";
-      verified = secret ? await verifyHmac(rawBody, airtelSig, secret) : true;
+      verified = secret
+        ? await verifyHmac(rawBody, airtelSig, secret)
+        : sandbox;
     } else {
-      // No signature header – accept only if in sandbox mode
-      const sandbox = Deno.env.get("PAYMENT_SANDBOX_MODE") === "true";
+      // No signature header – accept only if explicitly in sandbox mode
       if (!sandbox) return json({ error: "Missing provider signature" }, 401);
       verified = true;
     }
