@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'data_saver_service.dart';
+import 'device_health_service.dart';
 import 'dart:async';
 // ignore: depend_on_referenced_packages
 
@@ -33,9 +34,26 @@ class VideoPreloadManager {
     _cleanupIdleExcept([_currentUrl!, if (_nextUrl != null) _nextUrl!]);
   }
 
+  /// Disposes all buffered preload controllers (called on background / thermal / low battery).
+  static void releaseIdleControllers() {
+    _nextUrl = null;
+    for (final sub in _activeDownloads.values) {
+      sub.cancel();
+    }
+    _activeDownloads.clear();
+    for (final controller in _preloadedControllers.values) {
+      controller.dispose();
+    }
+    _preloadedControllers.clear();
+  }
+
   static void _startPreload(String url, {bool isImage = false}) {
     if (url.isEmpty || _preloadedControllers.containsKey(url)) return;
     if (_activeDownloads.containsKey(url)) return;
+    if (DeviceHealthService.instance.isBatterySaverActive ||
+        DeviceHealthService.instance.isBackgrounded) {
+      return;
+    }
 
     debugPrint("🚀 PRELOAD START: $url");
 

@@ -25,8 +25,11 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../services/commerce_service.dart';
 import '../services/screen_wakelock_service.dart';
+import '../services/device_health_service.dart';
 import '../utils/content_sanitizer.dart';
 import '../utils/product_thumbnail.dart';
+import '../utils/community_comments.dart';
+import '../widgets/live_gift_sheet.dart';
 
 String? _extractListingImageUrl(dynamic value) =>
     extractListingImageUrl(value);
@@ -75,7 +78,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
   @override
   void initState() {
     super.initState();
-    ScreenWakeLockService.instance.acquire(_wakeLockId);
+    _syncAmbientWakeLock();
+    DeviceHealthService.instance.addListener(_syncAmbientWakeLock);
     final pendingDestination = widget.state.pendingDestinationTab;
     _selectedTab = communityDestinationTabIndex(
       pendingDestination ?? widget.state.creatorTab,
@@ -151,8 +155,17 @@ class _CommunityScreenState extends State<CommunityScreen> {
     });
   }
 
+  void _syncAmbientWakeLock() {
+    if (DeviceHealthService.instance.allowAmbientFeedWakeLock) {
+      ScreenWakeLockService.instance.acquire(_wakeLockId);
+    } else {
+      ScreenWakeLockService.instance.release(_wakeLockId);
+    }
+  }
+
   @override
   void dispose() {
+    DeviceHealthService.instance.removeListener(_syncAmbientWakeLock);
     ScreenWakeLockService.instance.release(_wakeLockId);
     _liveRefreshTimer?.cancel();
     widget.state.removeListener(_onStateUpdate);
@@ -1123,9 +1136,14 @@ class _CommunityScreenState extends State<CommunityScreen> {
     if (!opening) return;
 
     _loadLiveStreams();
-    _liveRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      _loadLiveStreams(quiet: true);
-    });
+    _liveRefreshTimer = Timer.periodic(
+      DeviceHealthService.instance.liveRefreshInterval,
+      (_) {
+        if (!DeviceHealthService.instance.isBackgrounded) {
+          _loadLiveStreams(quiet: true);
+        }
+      },
+    );
   }
 
   Future<void> _loadLiveStreams({bool quiet = false}) async {
@@ -2297,7 +2315,7 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
                         url: videoUrl ?? '',
                         audioUrl: widget.post['audio_url'],
                         adaptive: true, // 🚀 RESTORED: Always original size
-                        lowDataMode: widget.state.isDataSaverMode,
+                        lowDataMode: widget.state.isDataSaverMode || DeviceHealthService.instance.isBatterySaverActive,
                         onControllerReady: (ctrl) {
                           if (mounted) {
                             setState(() => _activeVideoController = ctrl);
@@ -4395,7 +4413,7 @@ class _ShopReelItemState extends State<_ShopReelItem>
                     url: mediaUrl,
                     adaptive:
                         true, // 🚀 FILM HUB: Always use original aspect ratio
-                    lowDataMode: widget.state.isDataSaverMode,
+                    lowDataMode: widget.state.isDataSaverMode || DeviceHealthService.instance.isBatterySaverActive,
                     state: widget.state,
                     onControllerReady: (ctrl) {
                       if (mounted) {
@@ -5362,62 +5380,149 @@ class _CommentSheet extends StatefulWidget {
 }
 
 class _CommentSheetState extends State<_CommentSheet> {
+  static const List<String> _quickEmojis = [
+    '🔥',
+    '❤️',
+    '😂',
+    '🙌',
+    '👏',
+    '💯',
+    '👑',
+  ];
+
+  static const List<String> _starterChips = [
+    '🔥 Love this',
+    '👏 Great vibe',
+    '✨ Looks amazing',
+    '❓ Quick question',
+  ];
+
   final TextEditingController _ctrl = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode();
+
   bool _sending = false;
-  Future<List<Map<String, dynamic>>>? _commentsFuture;
+  bool _initialLoading = true;
+  bool _loadError = false;
+  CommentSortMode _sortMode = CommentSortMode.top;
+  List<Map<String, dynamic>> _comments = [];
+  final Set<String> _expandedThreadIds = <String>{};
+
+  // Active 1-level reply target
+  String? _replyParentId;
+  String? _replyToUserId;
+  String? _replyToUserName;
+
+  // Cache resolved identities to avoid redundant lookups in same session
+  static final Map<String, Map<String, dynamic>> _identityCache = {};
+
+  String get _entityId =>
+      (widget.targetId ?? widget.post['id'])?.toString() ?? '';
+
+  String? get _creatorId =>
+      (widget.post['author_id'] ??
+              widget.post['lister_id'] ??
+              widget.post['user_id'])
+          ?.toString();
+
+  String get _creatorName => NecxaUser.name(widget.post);
+
+  bool get _viewerIsCreator {
+    final uid = widget.state.user?.id;
+    final cid = _creatorId;
+    return uid != null && cid != null && uid.toLowerCase() == cid.toLowerCase();
+  }
 
   @override
   void initState() {
     super.initState();
-    _refreshComments();
-    Future.microtask(_smartRefreshComments);
+    _loadCachedThenRemote();
   }
 
-  void _refreshComments({bool forceRefresh = false}) {
-    setState(() {
-      _commentsFuture = widget.state.social.fetchComments(
-        widget.targetId ?? widget.post['id'],
+  Future<void> _loadCachedThenRemote() async {
+    try {
+      final cached = await widget.state.social.fetchComments(
+        _entityId,
         targetType: widget.targetType,
-        forceRefresh: forceRefresh,
+        forceRefresh: false,
       );
-    });
+      if (!mounted) return;
+      setState(() {
+        _comments = cached;
+        _initialLoading = cached.isEmpty;
+        _loadError = false;
+      });
+    } catch (_) {}
+
+    await _smartRefreshComments();
   }
 
   Future<void> _smartRefreshComments() async {
-    final comments = await widget.state.social.fetchComments(
-      widget.targetId ?? widget.post['id'],
-      targetType: widget.targetType,
-      forceRefresh: true,
-    );
-    if (!mounted) return;
-    setState(() {
-      _commentsFuture = Future.value(comments);
-    });
+    try {
+      final comments = await widget.state.social.fetchComments(
+        _entityId,
+        targetType: widget.targetType,
+        forceRefresh: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _comments = comments;
+        _initialLoading = false;
+        _loadError = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _initialLoading = false;
+        if (_comments.isEmpty) _loadError = true;
+      });
+    }
   }
-
-  // 🚀 CACHE: Store resolved identities to avoid redundant lookups in same session
-  static final Map<String, Map<String, dynamic>> _identityCache = {};
 
   @override
   void dispose() {
     _ctrl.dispose();
+    _inputFocusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _postComment() async {
-    if (_ctrl.text.trim().isEmpty || widget.state.user == null) return;
+  Future<void> _postComment({
+    String? overrideText,
+    Map<String, dynamic>? giftBadge,
+  }) async {
+    final text = (overrideText ?? _ctrl.text).trim();
+    if (text.isEmpty || widget.state.user == null || _entityId.isEmpty) return;
+
+    final parentId = _replyParentId;
+    final replyToUserId = _replyToUserId;
+    final replyToUserName = _replyToUserName;
+
     setState(() => _sending = true);
     try {
       await widget.state.social.postComment(
-        widget.targetId ?? widget.post['id'],
-        _ctrl.text.trim(),
+        _entityId,
+        text,
         targetType: widget.targetType,
         localPostId: widget.post['id']?.toString(),
+        parentId: parentId,
+        replyToUserId: replyToUserId,
+        replyToUserName: replyToUserName,
+        giftBadge: giftBadge,
       );
-      _ctrl.clear();
-      _refreshComments();
+      if (overrideText == null) _ctrl.clear();
+      if (parentId != null) {
+        _expandedThreadIds.add(parentId);
+      }
+      _clearReplyTarget();
+      final refreshedLocal = await widget.state.social.fetchComments(
+        _entityId,
+        targetType: widget.targetType,
+        forceRefresh: false,
+      );
+      if (mounted) {
+        setState(() => _comments = refreshedLocal);
+        FocusScope.of(context).unfocus();
+      }
       Future.delayed(const Duration(seconds: 1), _smartRefreshComments);
-      if (mounted) FocusScope.of(context).unfocus();
     } catch (e) {
       debugPrint('Comment Error: $e');
       if (mounted) {
@@ -5438,131 +5543,437 @@ class _CommentSheetState extends State<_CommentSheet> {
     return profile;
   }
 
+  void _startReply(Map<String, dynamic> comment, String authorName) {
+    final targetId = comment['id']?.toString() ?? '';
+    if (targetId.isEmpty) return;
+    final rootParentId = CommunityCommentsHelper.resolveRootParentId(
+      targetId,
+      _comments,
+    );
+    final isReplyingToNested =
+        CommunityCommentsHelper.normalizedParentId(comment) != null;
+
+    setState(() {
+      _replyParentId = rootParentId;
+      _replyToUserId =
+          (comment['user_id'] ?? comment['author_id'])?.toString();
+      _replyToUserName = authorName;
+    });
+
+    if (isReplyingToNested) {
+      final mention = '@$authorName ';
+      if (!_ctrl.text.startsWith(mention)) {
+        _ctrl.text = '$mention${_ctrl.text}';
+        _ctrl.selection = TextSelection.fromPosition(
+          TextPosition(offset: _ctrl.text.length),
+        );
+      }
+    }
+    _inputFocusNode.requestFocus();
+  }
+
+  void _clearReplyTarget() {
+    if (_replyParentId == null && _replyToUserName == null) return;
+    setState(() {
+      _replyParentId = null;
+      _replyToUserId = null;
+      _replyToUserName = null;
+    });
+  }
+
+  void _insertEmoji(String emoji) {
+    final current = _ctrl.text;
+    final selection = _ctrl.selection;
+    if (selection.isValid && selection.start >= 0 && selection.end >= 0) {
+      final updated = current.replaceRange(
+        selection.start,
+        selection.end,
+        emoji,
+      );
+      _ctrl.value = TextEditingValue(
+        text: updated,
+        selection: TextSelection.collapsed(
+          offset: selection.start + emoji.length,
+        ),
+      );
+    } else {
+      _ctrl.text = '$current$emoji';
+      _ctrl.selection = TextSelection.collapsed(offset: _ctrl.text.length);
+    }
+    _inputFocusNode.requestFocus();
+  }
+
+  Future<void> _toggleCommentLike(Map<String, dynamic> comment) async {
+    final commentId = comment['id']?.toString() ?? '';
+    if (commentId.isEmpty) return;
+    if (widget.state.user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sign in to like comments.')),
+      );
+      return;
+    }
+
+    HapticFeedback.lightImpact();
+    final wasLiked = CommunityCommentsHelper.readBool(comment['is_liked']);
+    final prevCount = CommunityCommentsHelper.readInt(comment['likes_count']);
+    final nextLiked = !wasLiked;
+    final nextCount = (prevCount + (nextLiked ? 1 : -1)).clamp(0, 999999999);
+    final nextCreatorLiked = _viewerIsCreator ? nextLiked : null;
+
+    setState(() {
+      final idx = _comments.indexWhere(
+        (c) => c['id']?.toString() == commentId,
+      );
+      if (idx != -1) {
+        final updated = Map<String, dynamic>.from(_comments[idx]);
+        updated['is_liked'] = nextLiked ? 1 : 0;
+        updated['likes_count'] = nextCount;
+        if (nextCreatorLiked != null) {
+          updated['creator_liked'] = nextCreatorLiked ? 1 : 0;
+        }
+        _comments[idx] = updated;
+      }
+    });
+
+    final synced = await widget.state.social.toggleCommentLike(
+      postId: _entityId,
+      commentId: commentId,
+      targetType: widget.targetType,
+      nextLiked: nextLiked,
+      nextLikesCount: nextCount,
+      nextCreatorLiked: nextCreatorLiked,
+    );
+    if (synced != null && mounted) {
+      setState(() {
+        final idx = _comments.indexWhere(
+          (c) => c['id']?.toString() == commentId,
+        );
+        if (idx != -1) {
+          final updated = Map<String, dynamic>.from(_comments[idx]);
+          updated['is_liked'] = synced['is_liked'] == true ? 1 : 0;
+          updated['likes_count'] =
+              (synced['likes_count'] as num?)?.toInt() ?? nextCount;
+          if (synced['creator_liked'] is bool) {
+            updated['creator_liked'] = synced['creator_liked'] == true ? 1 : 0;
+          }
+          _comments[idx] = updated;
+        }
+      });
+    }
+  }
+
+  Future<void> _togglePin(Map<String, dynamic> comment) async {
+    final commentId = comment['id']?.toString() ?? '';
+    if (commentId.isEmpty || !_viewerIsCreator) return;
+    final currentlyPinned = CommunityCommentsHelper.readBool(
+      comment['is_pinned'],
+    );
+    final nextPinned = !currentlyPinned;
+    HapticFeedback.selectionClick();
+
+    setState(() {
+      _comments = _comments.map((c) {
+        final updated = Map<String, dynamic>.from(c);
+        final id = updated['id']?.toString();
+        if (id == commentId) {
+          updated['is_pinned'] = nextPinned ? 1 : 0;
+        } else if (nextPinned) {
+          updated['is_pinned'] = 0;
+        }
+        return updated;
+      }).toList();
+    });
+
+    await widget.state.social.pinComment(
+      postId: _entityId,
+      commentId: commentId,
+      targetType: widget.targetType,
+      pinned: nextPinned,
+    );
+  }
+
+  Future<void> _deleteComment(Map<String, dynamic> comment) async {
+    final commentId = comment['id']?.toString() ?? '';
+    if (commentId.isEmpty) return;
+
+    setState(() {
+      _comments.removeWhere(
+        (c) =>
+            c['id']?.toString() == commentId ||
+            c['parent_id']?.toString() == commentId,
+      );
+    });
+
+    await widget.state.social.deleteComment(
+      postId: _entityId,
+      commentId: commentId,
+      targetType: widget.targetType,
+      localPostId: widget.post['id']?.toString(),
+    );
+  }
+
+  Future<void> _openComposerGiftPicker() async {
+    final receiverId = _creatorId?.trim() ?? '';
+    final senderId = widget.state.user?.id;
+    if (senderId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sign in before sending a gift.')),
+      );
+      return;
+    }
+    if (receiverId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Creator details are unavailable.')),
+      );
+      return;
+    }
+    if (senderId.toLowerCase() == receiverId.toLowerCase()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('You cannot send a gift to yourself.')),
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => LiveGiftPickerSheet(
+        state: widget.state,
+        receiverId: receiverId,
+        receiverName: _creatorName,
+        contextType: widget.targetType == 'listing'
+            ? 'listing'
+            : 'creator_post',
+        contextId: _entityId,
+        contextNote: _ctrl.text.trim().isEmpty ? null : _ctrl.text.trim(),
+        onDismiss: () => Navigator.pop(ctx),
+        onGiftSent: (gift, result) {
+          final draft = _ctrl.text.trim();
+          final message = draft.isNotEmpty
+              ? draft
+              : 'Sent a ${gift.name} ${gift.emoji}';
+          unawaited(
+            _postComment(
+              overrideText: message,
+              giftBadge: {
+                'key': gift.id,
+                'emoji': gift.emoji,
+                'name': gift.name,
+                'price_shs': gift.ugxValue,
+              },
+            ),
+          );
+          if (draft.isNotEmpty) {
+            _ctrl.clear();
+          }
+        },
+      ),
+    );
+  }
+
+  void _openCommentAuthorProfile(String? userId) {
+    final cleanId = userId?.trim();
+    if (cleanId == null || cleanId.isEmpty) return;
+    widget.state.targetProfileId = cleanId;
+    Navigator.pop(context);
+    widget.state.go('public_profile');
+  }
+
+  void _showCommentActions({
+    required Map<String, dynamic> comment,
+    required String authorName,
+    required bool isReply,
+  }) {
+    final commentId = comment['id']?.toString() ?? '';
+    final commentUserId =
+        (comment['user_id'] ?? comment['author_id'])?.toString();
+    final viewerId = widget.state.user?.id;
+    final canDelete =
+        viewerId != null &&
+        (viewerId == commentUserId || _viewerIsCreator);
+    final isPinned = CommunityCommentsHelper.readBool(comment['is_pinned']);
+    final content = (comment['content'] ?? '').toString();
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF121824),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: C.dim.withOpacity(0.5),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              ListTile(
+                leading: Icon(Icons.reply_rounded, color: C.text),
+                title: Text('Reply to $authorName', style: dm(sz: 14, c: C.text)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _startReply(comment, authorName);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.copy_rounded, color: C.text),
+                title: Text('Copy comment', style: dm(sz: 14, c: C.text)),
+                onTap: () async {
+                  await Clipboard.setData(ClipboardData(text: content));
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Comment copied')),
+                    );
+                  }
+                },
+              ),
+              if (_viewerIsCreator && !isReply)
+                ListTile(
+                  leading: Icon(
+                    isPinned
+                        ? Icons.push_pin_outlined
+                        : Icons.push_pin_rounded,
+                    color: Colors.amberAccent,
+                  ),
+                  title: Text(
+                    isPinned ? 'Unpin comment' : 'Pin comment',
+                    style: dm(sz: 14, c: C.text),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _togglePin(comment);
+                  },
+                ),
+              if (canDelete)
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.redAccent,
+                  ),
+                  title: Text(
+                    'Delete comment',
+                    style: dm(sz: 14, c: Colors.redAccent),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _deleteComment(comment);
+                  },
+                )
+              else if (commentId.isNotEmpty)
+                ListTile(
+                  leading: const Icon(
+                    Icons.flag_outlined,
+                    color: Colors.orangeAccent,
+                  ),
+                  title: Text(
+                    'Report comment',
+                    style: dm(sz: 14, c: Colors.orangeAccent),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await widget.state.social.reportContent(
+                      commentId,
+                      'comment',
+                      'Inappropriate comment',
+                      details: content,
+                    );
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Thanks. Comment reported for review.'),
+                        ),
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final threads = CommunityCommentsHelper.organizeThreads(
+      _comments,
+      sortMode: _sortMode,
+    );
+    final totalCount = _comments.length;
+
     return DraggableScrollableSheet(
-      initialChildSize: 0.65,
-      minChildSize: 0.4,
+      initialChildSize: 0.72,
+      minChildSize: 0.45,
       maxChildSize: 0.95,
       builder: (_, scrollController) => Container(
         decoration: BoxDecoration(
           color: const Color(0xFF0D121B),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
           border: Border.all(color: C.text.withOpacity(0.1)),
         ),
         child: Column(
           children: [
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Container(
               width: 40,
               height: 4,
               decoration: BoxDecoration(
-                color: C.dim,
+                color: C.dim.withOpacity(0.6),
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
-            const SizedBox(height: 20),
-            Text(
-              'NEURAL FEEDBACK',
-              style: syne(sz: 14, w: FontWeight.w900, c: C.text, ls: 4),
-            ),
-            const SizedBox(height: 20),
-            Expanded(
-              child: FutureBuilder<List<Map<String, dynamic>>>(
-                future: _commentsFuture,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return Center(
-                      child: CircularProgressIndicator(
-                        color: C.brand,
-                        strokeWidth: 2,
-                      ),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    return Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Comments could not be loaded.',
-                            style: dm(sz: 13, c: C.dim),
-                          ),
-                          const SizedBox(height: 8),
-                          IconButton(
-                            onPressed: _refreshComments,
-                            tooltip: 'Retry',
-                            icon: Icon(Icons.refresh_rounded, color: C.brand),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
-                  final comments = snapshot.data ?? [];
-                  if (comments.isEmpty) {
-                    return Center(
-                      child: Text(
-                        'Be the first to share your thoughts.',
-                        style: dm(sz: 13, c: C.dim),
-                      ),
-                    );
-                  }
-
-                  return ListView.builder(
-                    controller: scrollController,
-                    itemCount: comments.length,
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    itemBuilder: (context, i) {
-                      final c = comments[i];
-                      final iden = c['metadata']?['identity'] ?? c['identity'];
-
-                      if (iden != null) {
-                        return _buildCommentRow(
-                          name: iden['user_name'] ?? 'Necxa Contributor',
-                          avatar: iden['user_avatar'],
-                          content: c['content'] ?? '',
-                          isVerified: iden['is_verified'] == true,
-                          createdAt: c['created_at'],
-                          isPending: c['sync_status'] == 'pending',
-                        );
-                      }
-
-                      final cachedName = c['user_name'];
-                      if (cachedName != null) {
-                        return _buildCommentRow(
-                          name: cachedName,
-                          avatar: c['user_avatar'],
-                          content: c['content'] ?? '',
-                          createdAt: c['created_at'],
-                          isPending: c['sync_status'] == 'pending',
-                        );
-                      }
-
-                      final commentUserId = c['user_id'] ?? c['author_id'];
-                      return FutureBuilder<Map<String, dynamic>?>(
-                        future: commentUserId == null
-                            ? Future.value(null)
-                            : _getIdentity(commentUserId.toString()),
-                        builder: (context, profSnap) {
-                          final prof = profSnap.data;
-                          final cUsername =
-                              prof?['display_name'] ?? 'Necxa Contributor';
-                          final cAvatar = prof?['photo_url'];
-
-                          return _buildCommentRow(
-                            name: cUsername,
-                            avatar: cAvatar,
-                            content: c['content'] ?? '',
-                            isVerified: false,
-                            createdAt: c['created_at'],
-                            isPending: c['sync_status'] == 'pending',
-                          );
-                        },
-                      );
-                    },
-                  );
-                },
+            const SizedBox(height: 14),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  Text(
+                    'Comments',
+                    style: syne(sz: 18, w: FontWeight.w800, c: C.text),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: C.brand.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      kNum(totalCount),
+                      style: dm(sz: 12, w: FontWeight.w700, c: C.brand),
+                    ),
+                  ),
+                  const Spacer(),
+                  _sortChip('Top', CommentSortMode.top),
+                  const SizedBox(width: 6),
+                  _sortChip('Newest', CommentSortMode.newest),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    tooltip: 'Close',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close_rounded, color: C.dim, size: 20),
+                  ),
+                ],
               ),
+            ),
+            const SizedBox(height: 8),
+            Divider(height: 1, color: C.text.withOpacity(0.06)),
+            Expanded(
+              child: _buildBody(threads, scrollController),
             ),
             _buildInput(),
           ],
@@ -5571,69 +5982,176 @@ class _CommentSheetState extends State<_CommentSheet> {
     );
   }
 
-  Widget _buildCommentRow({
-    required String name,
-    required String? avatar,
-    required String content,
-    bool isVerified = false,
-    String? createdAt,
-    bool isPending = false,
-  }) {
+  Widget _sortChip(String label, CommentSortMode mode) {
+    final active = _sortMode == mode;
+    return GestureDetector(
+      onTap: () {
+        if (_sortMode == mode) return;
+        HapticFeedback.selectionClick();
+        setState(() => _sortMode = mode);
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: active ? C.brand.withOpacity(0.2) : C.text.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: active ? C.brand.withOpacity(0.6) : C.text.withOpacity(0.08),
+          ),
+        ),
+        child: Text(
+          label,
+          style: dm(
+            sz: 12,
+            w: active ? FontWeight.w700 : FontWeight.w500,
+            c: active ? C.brand : C.dim,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(
+    List<CommentThreadNode> threads,
+    ScrollController scrollController,
+  ) {
+    if (_initialLoading) {
+      return ListView.builder(
+        controller: scrollController,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        itemCount: 5,
+        itemBuilder: (_, __) => _buildSkeletonRow(),
+      );
+    }
+
+    if (_loadError && threads.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Comments could not be loaded.', style: dm(sz: 13, c: C.dim)),
+            const SizedBox(height: 8),
+            IconButton(
+              onPressed: _loadCachedThenRemote,
+              tooltip: 'Retry',
+              icon: const Icon(Icons.refresh_rounded, color: C.brand),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (threads.isEmpty) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: C.brand.withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  color: C.brand,
+                  size: 28,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'No comments yet',
+                style: syne(sz: 16, w: FontWeight.w700, c: C.text),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Start the conversation or tap a quick starter below.',
+                textAlign: TextAlign.center,
+                style: dm(sz: 13, c: C.dim),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: _starterChips
+                    .map(
+                      (chip) => ActionChip(
+                        backgroundColor: C.text.withOpacity(0.06),
+                        side: BorderSide(color: C.text.withOpacity(0.1)),
+                        label: Text(chip, style: dm(sz: 12, c: C.text)),
+                        onPressed: _sending
+                            ? null
+                            : () => _postComment(overrideText: chip),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      color: C.brand,
+      onRefresh: _smartRefreshComments,
+      child: ListView.builder(
+        controller: scrollController,
+        itemCount: threads.length,
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
+        itemBuilder: (context, i) => _buildThreadNode(threads[i]),
+      ),
+    );
+  }
+
+  Widget _buildSkeletonRow() {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: 18),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            padding: const EdgeInsets.all(2),
+            width: 36,
+            height: 36,
             decoration: BoxDecoration(
+              color: C.text.withOpacity(0.07),
               shape: BoxShape.circle,
-              border: Border.all(color: C.brand.withOpacity(0.3), width: 1),
-            ),
-            child: CircleAvatar(
-              radius: 18,
-              backgroundColor: C.text.withOpacity(0.05),
-              backgroundImage: avatar != null ? NetworkImage(avatar) : null,
-              child: avatar == null
-                  ? Text(
-                      name[0].toUpperCase(),
-                      style: dm(sz: 12, w: FontWeight.bold, c: C.brand),
-                    )
-                  : null,
             ),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text(
-                      name,
-                      style: dm(sz: 13, w: FontWeight.w800, c: C.sub),
-                    ),
-                    if (isVerified) ...[
-                      const SizedBox(width: 4),
-                      Icon(Icons.verified, size: 12, color: Color(0xFF00E5FF)),
-                    ],
-                    if (isPending) ...[
-                      const SizedBox(width: 6),
-                      Tooltip(
-                        message: 'Waiting to sync',
-                        child: Icon(
-                          Icons.schedule_rounded,
-                          size: 12,
-                          color: C.dim,
-                        ),
-                      ),
-                    ],
-                  ],
+                Container(
+                  width: 110,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: C.text.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: C.text.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  content,
-                  style: dm(sz: 15, c: C.text.withOpacity(0.9), h: 1.4),
+                Container(
+                  width: 180,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: C.text.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
                 ),
               ],
             ),
@@ -5643,51 +6161,572 @@ class _CommentSheetState extends State<_CommentSheet> {
     );
   }
 
+  Widget _buildThreadNode(CommentThreadNode node) {
+    final rootId = node.root['id']?.toString() ?? '';
+    final replies = node.replies;
+    final isExpanded =
+        replies.length <= 2 || _expandedThreadIds.contains(rootId);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildResolvedCommentRow(node.root, isReply: false),
+        if (replies.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 26, bottom: 12),
+            child: Container(
+              padding: const EdgeInsets.only(left: 14),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: C.text.withOpacity(0.12),
+                    width: 1.5,
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isExpanded)
+                    for (final reply in replies)
+                      _buildResolvedCommentRow(reply, isReply: true),
+                  if (replies.length > 2)
+                    GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          if (_expandedThreadIds.contains(rootId)) {
+                            _expandedThreadIds.remove(rootId);
+                          } else {
+                            _expandedThreadIds.add(rootId);
+                          }
+                        });
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          isExpanded
+                              ? 'Hide replies'
+                              : 'View ${replies.length} replies',
+                          style: dm(sz: 12, w: FontWeight.w700, c: C.brand),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildResolvedCommentRow(
+    Map<String, dynamic> c, {
+    required bool isReply,
+  }) {
+    final iden = c['metadata']?['identity'] ?? c['identity'];
+    if (iden != null) {
+      return _buildCommentRow(
+        comment: c,
+        name: (iden['user_name'] ?? 'Necxa User').toString(),
+        avatar: iden['user_avatar']?.toString(),
+        isVerified: iden['is_verified'] == true,
+        isReply: isReply,
+      );
+    }
+
+    final cachedName = c['user_name']?.toString();
+    if (cachedName != null && cachedName.isNotEmpty) {
+      return _buildCommentRow(
+        comment: c,
+        name: cachedName,
+        avatar: c['user_avatar']?.toString(),
+        isVerified: false,
+        isReply: isReply,
+      );
+    }
+
+    final commentUserId = c['user_id'] ?? c['author_id'];
+    return FutureBuilder<Map<String, dynamic>?>(
+      future: commentUserId == null
+          ? Future.value(null)
+          : _getIdentity(commentUserId.toString()),
+      builder: (context, profSnap) {
+        final prof = profSnap.data;
+        final cUsername =
+            prof?['display_name']?.toString() ?? 'Necxa User';
+        final cAvatar = prof?['photo_url']?.toString();
+
+        return _buildCommentRow(
+          comment: c,
+          name: cUsername,
+          avatar: cAvatar,
+          isVerified: false,
+          isReply: isReply,
+        );
+      },
+    );
+  }
+
+  Widget _buildCommentRow({
+    required Map<String, dynamic> comment,
+    required String name,
+    required String? avatar,
+    required bool isVerified,
+    required bool isReply,
+  }) {
+    final commentUserId =
+        (comment['user_id'] ?? comment['author_id'])?.toString();
+    final isCreatorComment =
+        _creatorId != null &&
+        commentUserId != null &&
+        _creatorId!.toLowerCase() == commentUserId.toLowerCase();
+    final content = (comment['content'] ?? '').toString();
+    final createdAt = comment['created_at'];
+    final timeAgo = CommunityCommentsHelper.formatRelativeTime(createdAt);
+    final isPending = comment['sync_status'] == 'pending';
+    final isPinned = CommunityCommentsHelper.readBool(comment['is_pinned']);
+    final isLiked = CommunityCommentsHelper.readBool(comment['is_liked']);
+    final creatorLiked = CommunityCommentsHelper.readBool(
+      comment['creator_liked'],
+    );
+    final likesCount = CommunityCommentsHelper.readInt(comment['likes_count']);
+    final giftBadge = CommunityCommentsHelper.parseGiftBadge(comment);
+
+    final rowContent = Padding(
+      padding: EdgeInsets.only(bottom: isReply ? 12 : 16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => _openCommentAuthorProfile(commentUserId),
+            child: Container(
+              padding: const EdgeInsets.all(1.5),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: giftBadge != null
+                      ? Colors.amberAccent
+                      : C.brand.withOpacity(0.35),
+                  width: giftBadge != null ? 1.5 : 1,
+                ),
+              ),
+              child: CircleAvatar(
+                radius: isReply ? 14 : 17,
+                backgroundColor: C.text.withOpacity(0.06),
+                backgroundImage: avatar != null && avatar.isNotEmpty
+                    ? NetworkImage(avatar)
+                    : null,
+                child: avatar == null || avatar.isEmpty
+                    ? Text(
+                        name.isEmpty ? 'N' : name[0].toUpperCase(),
+                        style: dm(
+                          sz: isReply ? 11 : 12,
+                          w: FontWeight.bold,
+                          c: C.brand,
+                        ),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isPinned && !isReply)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.push_pin_rounded,
+                          size: 12,
+                          color: Colors.amberAccent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Pinned by creator',
+                          style: dm(
+                            sz: 11,
+                            w: FontWeight.w700,
+                            c: Colors.amberAccent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 2,
+                  children: [
+                    GestureDetector(
+                      onTap: () => _openCommentAuthorProfile(commentUserId),
+                      child: Text(
+                        name,
+                        style: dm(sz: 13, w: FontWeight.w800, c: C.sub),
+                      ),
+                    ),
+                    if (isVerified)
+                      const Icon(
+                        Icons.verified,
+                        size: 12,
+                        color: Color(0xFF00E5FF),
+                      ),
+                    if (isCreatorComment)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: C.brand.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'Creator',
+                          style: dm(sz: 10, w: FontWeight.w700, c: C.brand),
+                        ),
+                      ),
+                    if (timeAgo.isNotEmpty)
+                      Text(timeAgo, style: dm(sz: 11, c: C.dim)),
+                    if (isPending)
+                      Tooltip(
+                        message: 'Sending...',
+                        child: Icon(
+                          Icons.schedule_rounded,
+                          size: 12,
+                          color: C.dim,
+                        ),
+                      ),
+                  ],
+                ),
+                if (giftBadge != null) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Colors.amberAccent.withOpacity(0.45),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          (giftBadge['emoji'] ?? '🎁').toString(),
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Gifted ${giftBadge['name'] ?? 'Gift'}',
+                          style: dm(
+                            sz: 12,
+                            w: FontWeight.w700,
+                            c: Colors.amberAccent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 5),
+                _buildRichCommentText(content),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    GestureDetector(
+                      onTap: () => _startReply(comment, name),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          'Reply',
+                          style: dm(sz: 12, w: FontWeight.w700, c: C.dim),
+                        ),
+                      ),
+                    ),
+                    if (creatorLiked) ...[
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.pinkAccent.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Liked by creator',
+                          style: dm(
+                            sz: 10,
+                            w: FontWeight.w700,
+                            c: Colors.pinkAccent,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    GestureDetector(
+                      onTap: () => _toggleCommentLike(comment),
+                      behavior: HitTestBehavior.opaque,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isLiked
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              size: 16,
+                              color: isLiked ? Colors.redAccent : C.dim,
+                            ),
+                            if (likesCount > 0) ...[
+                              const SizedBox(width: 4),
+                              Text(
+                                kNum(likesCount),
+                                style: dm(
+                                  sz: 12,
+                                  w: FontWeight.w600,
+                                  c: isLiked ? Colors.redAccent : C.dim,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => _showCommentActions(
+                        comment: comment,
+                        authorName: name,
+                        isReply: isReply,
+                      ),
+                      behavior: HitTestBehavior.opaque,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 4, top: 2, bottom: 2),
+                        child: Icon(
+                          Icons.more_horiz_rounded,
+                          size: 16,
+                          color: C.dim,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final wrapped = GestureDetector(
+      onDoubleTap: () => _toggleCommentLike(comment),
+      onLongPress: () => _showCommentActions(
+        comment: comment,
+        authorName: name,
+        isReply: isReply,
+      ),
+      child: rowContent,
+    );
+
+    if (giftBadge == null) return wrapped;
+
+    return Container(
+      margin: EdgeInsets.only(bottom: isReply ? 10 : 14),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            Colors.amber.withOpacity(0.14),
+            Colors.orange.withOpacity(0.05),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.amberAccent.withOpacity(0.35)),
+      ),
+      child: wrapped,
+    );
+  }
+
+  Widget _buildRichCommentText(String content) {
+    final tokens = CommunityCommentsHelper.tokenizeText(content);
+    if (tokens.isEmpty) {
+      return Text(
+        content,
+        style: dm(sz: 14, c: C.text.withOpacity(0.92), h: 1.4),
+      );
+    }
+    return Text.rich(
+      TextSpan(
+        style: dm(sz: 14, c: C.text.withOpacity(0.92), h: 1.4),
+        children: tokens.map((token) {
+          switch (token.type) {
+            case CommentTokenType.mention:
+              return TextSpan(
+                text: token.value,
+                style: dm(
+                  sz: 14,
+                  w: FontWeight.w700,
+                  c: const Color(0xFF00E5FF),
+                  h: 1.4,
+                ),
+              );
+            case CommentTokenType.hashtag:
+              return TextSpan(
+                text: token.value,
+                style: dm(sz: 14, w: FontWeight.w700, c: C.brand, h: 1.4),
+              );
+            case CommentTokenType.text:
+              return TextSpan(text: token.value);
+          }
+        }).toList(),
+      ),
+    );
+  }
+
   Widget _buildInput() {
     return Container(
       padding: EdgeInsets.fromLTRB(
-        20,
+        16,
+        8,
         12,
-        10,
         MediaQuery.of(context).viewInsets.bottom + 12,
       ),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.5),
-        border: Border(top: BorderSide(color: C.text.withOpacity(0.05))),
+        color: Colors.black.withOpacity(0.55),
+        border: Border(top: BorderSide(color: C.text.withOpacity(0.08))),
       ),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: TextField(
-              controller: _ctrl,
-              style: dm(sz: 15, c: C.text),
-              decoration: InputDecoration(
-                hintText: 'Add a thought...',
-                hintStyle: dm(sz: 15, c: C.dim),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+          if (_replyToUserName != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: C.brand.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(10),
               ),
-              maxLines: null,
+              child: Row(
+                children: [
+                  const Icon(Icons.reply_rounded, size: 14, color: C.brand),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Replying to $_replyToUserName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: dm(sz: 12, w: FontWeight.w600, c: C.text),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: _clearReplyTarget,
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: C.dim,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          SizedBox(
+            height: 32,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _quickEmojis.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final emoji = _quickEmojis[idx];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => _insertEmoji(emoji),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: C.text.withOpacity(0.06),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(emoji, style: const TextStyle(fontSize: 16)),
+                  ),
+                );
+              },
             ),
           ),
-          IconButton(
-            onPressed: _sending ? null : _postComment,
-            icon: _sending
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      color: C.brand,
-                      strokeWidth: 2,
-                    ),
-                  )
-                : Icon(Icons.arrow_upward_rounded, color: C.brand),
-            style: IconButton.styleFrom(
-              backgroundColor: C.brand.withOpacity(0.1),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              IconButton(
+                onPressed: _sending ? null : _openComposerGiftPicker,
+                tooltip: 'Send gift',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(
+                  Icons.card_giftcard_rounded,
+                  color: Colors.amberAccent,
+                  size: 22,
+                ),
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.amberAccent.withOpacity(0.12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _ctrl,
+                  focusNode: _inputFocusNode,
+                  style: dm(sz: 14, c: C.text),
+                  decoration: InputDecoration(
+                    hintText: _replyToUserName != null
+                        ? 'Write a reply...'
+                        : 'Add a comment...',
+                    hintStyle: dm(sz: 14, c: C.dim),
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  maxLines: 4,
+                  minLines: 1,
+                ),
+              ),
+              IconButton(
+                onPressed: _sending ? null : () => _postComment(),
+                icon: _sending
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          color: C.brand,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Icon(Icons.arrow_upward_rounded, color: C.brand),
+                style: IconButton.styleFrom(
+                  backgroundColor: C.brand.withOpacity(0.14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

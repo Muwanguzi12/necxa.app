@@ -52,6 +52,7 @@ import 'services/contact_discovery_service.dart';
 import 'services/notification_service.dart';
 import 'services/commerce_service.dart';
 import 'services/live_streaming_service.dart';
+import 'services/device_health_service.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -498,6 +499,7 @@ class AppState extends ChangeNotifier {
   Future<void> _preWarmApp() async {
     // 1. Theme and Core (Critical for first frame visual stability)
     await loadThemeMode();
+    unawaited(DeviceHealthService.instance.init());
     unawaited(persona.initializeForUser(user?.id));
 
     // 2. Pre-warm Social Cache (Zero-latency Feed/Shop retrieval from SQLite)
@@ -4081,12 +4083,31 @@ class AppState extends ChangeNotifier {
   bool isSyncing = false;
   String syncStatus = "Optimizing...";
 
+  DeviceHealthService get deviceHealth => DeviceHealthService.instance;
+
+  void pauseBackgroundSync() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+  }
+
+  void resumeBackgroundSync() {
+    if (!isAuthenticated || _syncTimer != null) return;
+    _syncTimer = Timer.periodic(
+      DeviceHealthService.instance.syncPulseInterval,
+      (_) => _performNeuralSync(),
+    );
+  }
+
   void startSyncEngine() {
     _syncTimer?.cancel();
-    // 🚀 Pulse every 5 minutes to remain data optimum
+    // Battery-aware pulse: 5m normal, 10m in Battery Saver, paused when backgrounded.
     _syncTimer = Timer.periodic(
-      const Duration(minutes: 5),
-      (_) => _performNeuralSync(),
+      DeviceHealthService.instance.syncPulseInterval,
+      (_) {
+        if (!DeviceHealthService.instance.isBackgrounded) {
+          unawaited(_performNeuralSync());
+        }
+      },
     );
     _performNeuralSync(); // Initial sync
 

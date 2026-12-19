@@ -1,10 +1,13 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
 import {
   createEntityComment,
+  deleteEntityComment,
   deleteEntityEngagement,
   getEntitySummaries,
   importLegacyEngagement,
   listEntityComments,
+  pinEntityComment,
+  toggleEntityCommentLike,
   toggleEntityLike,
 } from "../_shared/engagement_mongo.ts"
 import type { EngagementEntityType } from "../_shared/engagement_mongo.ts"
@@ -806,6 +809,31 @@ async function handleToggleLike(userId: string, payload: any) {
 /**
  * CREATE-COMMENT: Persistent storage + Redis real-time push.
  */
+async function resolveEntityOwnerId(
+  entityType: EngagementEntityType,
+  entityId: string,
+): Promise<string | null> {
+  try {
+    if (entityType === "product") {
+      const { data } = await supabase
+        .from("listings")
+        .select("lister_id")
+        .eq("id", entityId)
+        .maybeSingle();
+      return data?.lister_id ? String(data.lister_id) : null;
+    }
+    const { data } = await supabase
+      .from("community_posts")
+      .select("author_id")
+      .eq("id", entityId)
+      .maybeSingle();
+    return data?.author_id ? String(data.author_id) : null;
+  } catch (e) {
+    console.warn("resolveEntityOwnerId failed:", e);
+    return null;
+  }
+}
+
 async function hydrateCommentIdentities(comments: any[]) {
   const userIds = [...new Set(
     comments.map((comment) => comment.userId).filter(Boolean),
@@ -835,22 +863,53 @@ async function hydrateCommentIdentities(comments: any[]) {
       post_id: comment.entityId,
       user_id: comment.userId,
       content: comment.text,
+      parent_id: comment.parentId ?? null,
+      reply_to_user_id: comment.replyToUserId ?? null,
+      reply_to_user_name: comment.replyToUserName ?? null,
+      gift_badge: comment.giftBadge ?? null,
+      likes_count: Number(comment.likesCount ?? 0),
+      is_liked: comment.viewerHasLiked === true,
+      creator_liked: comment.creatorLiked === true,
+      is_pinned: comment.isPinned === true,
       created_at: comment.createdAt instanceof Date
         ? comment.createdAt.toISOString()
         : comment.createdAt,
-      metadata: { identity },
+      metadata: {
+        identity,
+        ...(comment.parentId ? { parent_id: comment.parentId } : {}),
+        ...(comment.giftBadge ? { gift_badge: comment.giftBadge } : {}),
+      },
       identity,
     }
   })
 }
 
 async function handleCreateComment(userId: string, payload: any) {
-  const { post_id, content, target_type = 'post' } = payload;
+  const {
+    post_id,
+    content,
+    target_type = 'post',
+    parent_id,
+    reply_to_user_id,
+    reply_to_user_name,
+    gift_badge,
+  } = payload;
   const cleanContent = typeof content === 'string' ? content.trim() : '';
   if (!post_id || !cleanContent) return err("post_id and content required");
   if (cleanContent.length > 2000) return err("Comment is too long");
   const entityType: EngagementEntityType =
     target_type === "listing" ? "product" : "post"
+
+  const sanitizedGiftBadge =
+    gift_badge && typeof gift_badge === "object" && !Array.isArray(gift_badge)
+      ? {
+        key: String(gift_badge.key ?? "").slice(0, 64),
+        emoji: String(gift_badge.emoji ?? "🎁").slice(0, 16),
+        name: String(gift_badge.name ?? "Gift").slice(0, 64),
+        price_shs: Number(gift_badge.price_shs ?? 0) || 0,
+      }
+      : undefined;
+
   let comment
   try {
     comment = await createEntityComment({
@@ -861,6 +920,18 @@ async function handleCreateComment(userId: string, payload: any) {
       idempotencyKey: typeof payload.idempotency_key === "string"
         ? payload.idempotency_key
         : undefined,
+      parentId: typeof parent_id === "string" && parent_id.trim()
+        ? parent_id.trim()
+        : undefined,
+      replyToUserId:
+        typeof reply_to_user_id === "string" && reply_to_user_id.trim()
+          ? reply_to_user_id.trim()
+          : undefined,
+      replyToUserName:
+        typeof reply_to_user_name === "string" && reply_to_user_name.trim()
+          ? reply_to_user_name.trim().slice(0, 80)
+          : undefined,
+      giftBadge: sanitizedGiftBadge,
     })
   } catch (error) {
     console.error("Mongo comment operation failed:", error)
@@ -903,6 +974,90 @@ async function handleCreateComment(userId: string, payload: any) {
     data: normalizedComment,
     comments_count: comment.commentsCount,
   });
+}
+
+async function handleToggleCommentLike(userId: string, payload: any) {
+  const { comment_id, post_id, target_type = "post" } = payload;
+  if (!comment_id) return err("comment_id required");
+  const entityType: EngagementEntityType =
+    target_type === "listing" ? "product" : "post";
+  const entityOwnerId = post_id
+    ? await resolveEntityOwnerId(entityType, String(post_id))
+    : null;
+  try {
+    const result = await toggleEntityCommentLike({
+      commentId: String(comment_id),
+      userId,
+      entityOwnerId,
+    });
+    if (!result) return err("Comment not found", 404);
+    return json({
+      success: true,
+      data: {
+        id: result.id,
+        is_liked: result.liked,
+        likes_count: result.likesCount,
+        creator_liked: result.creatorLiked,
+      },
+    });
+  } catch (error) {
+    console.error("Mongo comment like failed:", error);
+    return err("Engagement service is temporarily unavailable", 503);
+  }
+}
+
+async function handlePinComment(userId: string, payload: any) {
+  const { comment_id, post_id, target_type = "post", pinned = true } = payload;
+  if (!comment_id || !post_id) return err("comment_id and post_id required");
+  const entityType: EngagementEntityType =
+    target_type === "listing" ? "product" : "post";
+  const ownerId = await resolveEntityOwnerId(entityType, String(post_id));
+  if (!ownerId || ownerId !== userId) {
+    return err("Only the post creator can pin a comment", 403);
+  }
+  try {
+    const result = await pinEntityComment({
+      entityType,
+      entityId: String(post_id),
+      commentId: String(comment_id),
+      pinned: pinned !== false,
+    });
+    if (!result) return err("Comment not found", 404);
+    return json({
+      success: true,
+      data: { id: result.id, is_pinned: result.isPinned },
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return err(msg, 400);
+  }
+}
+
+async function handleDeleteComment(userId: string, payload: any) {
+  const { comment_id, post_id, target_type = "post" } = payload;
+  if (!comment_id || !post_id) return err("comment_id and post_id required");
+  const entityType: EngagementEntityType =
+    target_type === "listing" ? "product" : "post";
+  const ownerId = await resolveEntityOwnerId(entityType, String(post_id));
+  try {
+    const result = await deleteEntityComment({
+      entityType,
+      entityId: String(post_id),
+      commentId: String(comment_id),
+      actorUserId: userId,
+      entityOwnerId: ownerId,
+    });
+    if ("notFound" in result) return err("Comment not found", 404);
+    if ("forbidden" in result) return err("Forbidden", 403);
+    return json({
+      success: true,
+      deleted_id: result.deletedId,
+      comments_count: result.commentsCount,
+    });
+  } catch (error) {
+    console.error("Mongo comment delete failed:", error);
+    return err("Engagement service is temporarily unavailable", 503);
+  }
 }
 
 /**
@@ -963,16 +1118,19 @@ async function handleFetchReviews(payload: any) {
 /**
  * FETCH-COMMENTS: High-speed retrieval from Redis.
  */
-async function handleFetchComments(payload: any) {
+async function handleFetchComments(userId: string, payload: any) {
   const { post_id, target_type = 'post' } = payload;
   if (!post_id) return err("post_id required");
   const entityType: EngagementEntityType =
     target_type === "listing" ? "product" : "post"
   try {
+    const creatorUserId = await resolveEntityOwnerId(entityType, String(post_id))
     const comments = await listEntityComments({
       entityType,
       entityId: post_id,
-      limit: 50,
+      limit: 120,
+      viewerUserId: userId,
+      creatorUserId: creatorUserId ?? undefined,
     })
     const normalized = await hydrateCommentIdentities(comments)
     return json({ success: true, data: normalized, source: "mongodb" })
@@ -2349,10 +2507,13 @@ Deno.serve(async (req: Request) => {
       case "mark-notification-read": return handleMarkNotificationRead(userId, payload);
       case "mark-all-notifications-read": return handleMarkAllNotificationsRead(userId);
       case "create-comment":       return handleCreateComment(userId, payload);
+      case "toggle-comment-like":  return handleToggleCommentLike(userId, payload);
+      case "pin-comment":          return handlePinComment(userId, payload);
+      case "delete-comment":       return handleDeleteComment(userId, payload);
       case "submit-review":        return handleSubmitReview(userId, payload);
       case "fetch-reviews":        return handleFetchReviews(payload);
       case "fetch-shop-feed":      return handleFetchShopFeed(userId, payload);
-      case "fetch-comments":       return handleFetchComments(payload);
+      case "fetch-comments":       return handleFetchComments(userId, payload);
       case "fetch-engagement":     return handleFetchEngagement(userId, payload);
       case "fetch-showcase":       return handleFetchShowcase(payload);
       case "create-listing":       return handleCreateListing(userId, payload);

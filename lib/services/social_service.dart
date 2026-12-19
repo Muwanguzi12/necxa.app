@@ -1227,6 +1227,10 @@ class SocialService {
     String content, {
     String targetType = 'post',
     String? localPostId,
+    String? parentId,
+    String? replyToUserId,
+    String? replyToUserName,
+    Map<String, dynamic>? giftBadge,
   }) async {
     final userId = client.auth.currentUser?.id;
     if (userId == null) return;
@@ -1247,6 +1251,10 @@ class SocialService {
       targetType: targetType,
       userName: profile?['display_name']?.toString(),
       userAvatar: profile?['photo_url']?.toString(),
+      parentId: parentId,
+      replyToUserId: replyToUserId,
+      replyToUserName: replyToUserName,
+      giftBadge: giftBadge,
     );
 
     final cacheId = localPostId ?? postId;
@@ -1273,6 +1281,12 @@ class SocialService {
         'is_shop_cache': isShopCache,
         'local_comment_id': localCommentId,
         'idempotency_key': idempotencyKey,
+        if (parentId != null && parentId.isNotEmpty) 'parent_id': parentId,
+        if (replyToUserId != null && replyToUserId.isNotEmpty)
+          'reply_to_user_id': replyToUserId,
+        if (replyToUserName != null && replyToUserName.isNotEmpty)
+          'reply_to_user_name': replyToUserName,
+        if (giftBadge != null && giftBadge.isNotEmpty) 'gift_badge': giftBadge,
       },
     );
     final entity = _findCachedEntity(cacheId, fallbackId: postId);
@@ -1319,13 +1333,162 @@ class SocialService {
             .map((comment) => Map<String, dynamic>.from(comment))
             .toList();
 
-        await localDb.saveComments(postId, comments);
+        await localDb.saveComments(postId, comments, replaceSynced: true);
         return localDb.getCachedComments(postId);
       }
     } catch (e) {
       debugPrint('Fetch Comments Error: $e');
     }
     return cached;
+  }
+
+  Future<Map<String, dynamic>?> toggleCommentLike({
+    required String postId,
+    required String commentId,
+    String targetType = 'post',
+    required bool nextLiked,
+    required int nextLikesCount,
+    bool? nextCreatorLiked,
+  }) async {
+    final localDb = LocalDbService();
+    await localDb.updateCachedCommentLike(
+      commentId: commentId,
+      isLiked: nextLiked,
+      likesCount: nextLikesCount,
+      creatorLiked: nextCreatorLiked,
+    );
+    if (commentId.startsWith('local_') || !await _isOnline()) {
+      return null;
+    }
+    try {
+      final response = await client.functions.invoke(
+        'clever-processor',
+        body: {
+          'action': 'toggle-comment-like',
+          'payload': {
+            'post_id': postId,
+            'comment_id': commentId,
+            'target_type': targetType,
+          },
+        },
+      );
+      if (response.status >= 200 &&
+          response.status < 300 &&
+          response.data is Map &&
+          response.data['success'] == true &&
+          response.data['data'] is Map) {
+        final data = Map<String, dynamic>.from(response.data['data'] as Map);
+        await localDb.updateCachedCommentLike(
+          commentId: commentId,
+          isLiked: data['is_liked'] == true,
+          likesCount: (data['likes_count'] as num?)?.toInt() ?? nextLikesCount,
+          creatorLiked: data['creator_liked'] as bool?,
+        );
+        return data;
+      }
+    } catch (e) {
+      debugPrint('Toggle Comment Like Error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> pinComment({
+    required String postId,
+    required String commentId,
+    String targetType = 'post',
+    required bool pinned,
+  }) async {
+    final localDb = LocalDbService();
+    await localDb.updateCachedCommentPin(
+      postId: postId,
+      commentId: commentId,
+      isPinned: pinned,
+    );
+    if (commentId.startsWith('local_') || !await _isOnline()) {
+      return false;
+    }
+    try {
+      final response = await client.functions.invoke(
+        'clever-processor',
+        body: {
+          'action': 'pin-comment',
+          'payload': {
+            'post_id': postId,
+            'comment_id': commentId,
+            'target_type': targetType,
+            'pinned': pinned,
+          },
+        },
+      );
+      return response.status >= 200 &&
+          response.status < 300 &&
+          response.data is Map &&
+          response.data['success'] == true;
+    } catch (e) {
+      debugPrint('Pin Comment Error: $e');
+      return false;
+    }
+  }
+
+  Future<int?> deleteComment({
+    required String postId,
+    required String commentId,
+    String targetType = 'post',
+    String? localPostId,
+  }) async {
+    final localDb = LocalDbService();
+    await localDb.deleteCachedComment(postId: postId, commentId: commentId);
+    final cacheId = localPostId ?? postId;
+    final isShopCache = targetType == 'listing' && localPostId == null;
+    if (commentId.startsWith('local_') || !await _isOnline()) {
+      return null;
+    }
+    try {
+      final response = await client.functions.invoke(
+        'clever-processor',
+        body: {
+          'action': 'delete-comment',
+          'payload': {
+            'post_id': postId,
+            'comment_id': commentId,
+            'target_type': targetType,
+          },
+        },
+      );
+      if (response.status >= 200 &&
+          response.status < 300 &&
+          response.data is Map &&
+          response.data['success'] == true) {
+        final count = (response.data['comments_count'] as num?)?.toInt();
+        if (count != null) {
+          final likes = _cachedMetric(
+            cacheId,
+            isShop: isShopCache,
+            column: 'likes_count',
+          );
+          final liked = _cachedLiked(cacheId, isShop: isShopCache);
+          await localDb.setCachedEngagement(
+            localId: cacheId,
+            isShop: isShopCache,
+            likes: likes,
+            comments: count,
+            isLiked: liked,
+          );
+          _setMemoryEngagement(
+            cacheId,
+            isShop: isShopCache,
+            likes: likes,
+            comments: count,
+            isLiked: liked,
+          );
+          state.notify();
+        }
+        return count;
+      }
+    } catch (e) {
+      debugPrint('Delete Comment Error: $e');
+    }
+    return null;
   }
 
   Future<void> notifySocialEvent(
@@ -1491,6 +1654,14 @@ class SocialService {
                   'content': payload['content'],
                   'target_type': payload['target_type'] ?? 'post',
                   'idempotency_key': payload['idempotency_key'],
+                  if (payload['parent_id'] != null)
+                    'parent_id': payload['parent_id'],
+                  if (payload['reply_to_user_id'] != null)
+                    'reply_to_user_id': payload['reply_to_user_id'],
+                  if (payload['reply_to_user_name'] != null)
+                    'reply_to_user_name': payload['reply_to_user_name'],
+                  if (payload['gift_badge'] != null)
+                    'gift_badge': payload['gift_badge'],
                 },
               },
             );

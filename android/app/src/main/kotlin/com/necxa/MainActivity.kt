@@ -3,6 +3,12 @@ package com.necxa
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.view.WindowManager
@@ -18,12 +24,25 @@ class MainActivity : FlutterFragmentActivity() {
   private val channelName = "com.necxa/liveness_keystore"
   private val faceEffectChannelName = "com.necxa/live_beauty"
   private val keepScreenOnChannelName = "com.necxa/keep_screen_on"
+  private val deviceHealthChannelName = "com.necxa/device_health"
   private val alias = "necxa_liveness_p256"
   private val b64 = Base64.getUrlEncoder().withoutPadding()
   private val processors = mutableMapOf<String, FaceBeautyFrameProcessor>()
 
   override fun configureFlutterEngine(engine: FlutterEngine) {
     super.configureFlutterEngine(engine)
+    MethodChannel(engine.dartExecutor.binaryMessenger, deviceHealthChannelName).setMethodCallHandler { call, result ->
+      when (call.method) {
+        "getBatteryStatus" -> {
+          try {
+            result.success(readDeviceHealthSnapshot())
+          } catch (error: Exception) {
+            result.error("DEVICE_HEALTH_ERROR", error.message, null)
+          }
+        }
+        else -> result.notImplemented()
+      }
+    }
     MethodChannel(engine.dartExecutor.binaryMessenger, keepScreenOnChannelName).setMethodCallHandler { call, result ->
       when (call.method) {
         "setKeepScreenOn" -> {
@@ -175,6 +194,34 @@ class MainActivity : FlutterFragmentActivity() {
       source.copyInto(out, 32 - source.size)
     }
     return b64.encode(pad(r) + pad(s)).toString()
+  }
+
+  private fun readDeviceHealthSnapshot(): Map<String, Any?> {
+    val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val levelRaw = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+    val scaleRaw = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+    val level = if (levelRaw >= 0 && scaleRaw > 0) ((levelRaw * 100) / scaleRaw) else null
+    val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+    val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+      status == BatteryManager.BATTERY_STATUS_FULL
+    val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+    val temperatureC = if (tempTenths != Int.MIN_VALUE && tempTenths > -500) tempTenths / 10.0 else null
+
+    val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val isPowerSaveMode = powerManager?.isPowerSaveMode == true
+    val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      powerManager?.currentThermalStatus ?: 0
+    } else {
+      0
+    }
+
+    return mapOf(
+      "level" to level,
+      "isCharging" to isCharging,
+      "temperatureC" to temperatureC,
+      "isPowerSaveMode" to isPowerSaveMode,
+      "thermalStatus" to thermalStatus,
+    )
   }
 
   override fun onDestroy() {

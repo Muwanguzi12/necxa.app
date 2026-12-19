@@ -805,6 +805,10 @@ class NecxaAssistantIndexService {
       case 'new-chat':
       case 'chat-detail':
         return 'Chat';
+      case 'privacy-security':
+        return 'Privacy & Security';
+      case 'device-health':
+        return 'Battery & Wellbeing';
       case 'detail':
         return 'Property Detail';
       default:
@@ -905,6 +909,11 @@ class NecxaAssistantIndexService {
         normalized.contains('exclusiv') ||
         normalized.contains('give out')) {
       return _buildExclusivityRuleReply(snapshot);
+    }
+
+    // 1b. Battery, device health, and user wellbeing guidance
+    if (_isDeviceAndUserHealthQuery(normalized)) {
+      return _buildDeviceAndUserHealthReply();
     }
 
     // 2. Safety, security, and anti-fraud guidance
@@ -1512,6 +1521,41 @@ class NecxaAssistantIndexService {
       text: buffer.toString().trim(),
       actions: actions.take(4).toList(),
       source: 'property-index',
+    );
+  }
+
+  static bool _isDeviceAndUserHealthQuery(String normalized) {
+    return normalized.contains('battery') ||
+        normalized.contains('batrey') ||
+        normalized.contains('overheat') ||
+        normalized.contains('heating') ||
+        normalized.contains('thermal') ||
+        normalized.contains('device health') ||
+        normalized.contains('user health') ||
+        normalized.contains('wellbeing') ||
+        normalized.contains('eye strain') ||
+        normalized.contains('break reminder') ||
+        normalized.contains('power save');
+  }
+
+  static NecxaAssistantReply _buildDeviceAndUserHealthReply() {
+    return const NecxaAssistantReply(
+      text:
+          'Device & User Wellbeing Guide:\n\n'
+          '• Battery & Thermal Care: Necxa pauses background polling and video playback when minimized, disables autoplay/preloads in Battery Saver mode, and releases feed screen wake-locks when battery is low or your phone gets warm. Avoid streaming live video while fast-charging in hot conditions.\n'
+          '• User Eye & Posture Health: Follow the 20-20-20 rule (look 20 ft away for 20s every 20 minutes), keep brightness comfortable at night, and hold your phone near eye level.\n'
+          '• Road & Ear Safety: Never browse, film, or message while driving, cycling, or walking near traffic, and keep earphone volume at safe levels.',
+      actions: [
+        NecxaAssistantAction(
+          label: 'Open Battery & Wellbeing',
+          route: 'device-health',
+        ),
+        NecxaAssistantAction(
+          label: 'Safety & Anti-Fraud',
+          prompt: 'How does Necxa prevent fraud and keep users safe?',
+        ),
+      ],
+      source: 'device-user-wellbeing',
     );
   }
 

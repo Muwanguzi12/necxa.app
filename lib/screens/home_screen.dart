@@ -8,6 +8,7 @@ import '../data.dart';
 import '../app_state.dart';
 import '../widgets/ai_chat_modal.dart';
 import '../models/property_container.dart';
+import '../services/device_health_service.dart';
 
 class HomeScreen extends StatelessWidget {
   final AppState state;
@@ -835,7 +836,10 @@ class _PropertyCardState extends State<_PropertyCard> {
     super.initState();
     if (widget.p.core.images.length > 1) {
       _timer = Timer.periodic(const Duration(seconds: 4), (_) {
-        if (mounted && !_showVideo) {
+        if (mounted &&
+            !_showVideo &&
+            !DeviceHealthService.instance.isBackgrounded &&
+            !DeviceHealthService.instance.isBatterySaverActive) {
           setState(() {
             _currentIndex = (_currentIndex + 1) % widget.p.core.images.length;
           });

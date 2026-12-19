@@ -18,6 +18,8 @@ import 'screens/listing_wizard_screen.dart';
 import 'screens/transport_verification_screen.dart';
 import 'screens/sound_settings_screen.dart';
 import 'screens/privacy_security_screen.dart';
+import 'screens/device_health_screen.dart';
+import 'services/device_health_service.dart';
 import 'widgets/gift_float.dart';
 import 'screens/artist_auth_screen.dart';
 import 'screens/creator_chat_list_screen.dart';
@@ -144,8 +146,12 @@ class _NecxaAppState extends State<NecxaApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _state.checkInactivityLock();
       _state.syncVault();
-    } else if (state == AppLifecycleState.paused) {
+      _state.resumeBackgroundSync();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
       _state.updateActivity();
+      _state.pauseBackgroundSync();
     }
   }
 
@@ -238,6 +244,139 @@ class _RootShellState extends State<RootShell> {
       body: Stack(
         children: [
           _buildScreen(),
+          ListenableBuilder(
+            listenable: DeviceHealthService.instance,
+            builder: (context, _) {
+              if (!_state.isAuthenticated ||
+                  _state.isAppLocked ||
+                  _state.screen == 'device-health') {
+                return const SizedBox.shrink();
+              }
+              final health = DeviceHealthService.instance;
+              final thermal = health.isThermalWarningActive;
+              final breakDue = !thermal && health.isBreakReminderDue;
+              if (!thermal && !breakDue) return const SizedBox.shrink();
+
+              final accent = thermal ? Colors.orangeAccent : C.brand;
+              final title = thermal
+                  ? 'Device feels warm • Battery Saver active'
+                  : 'Time for a quick eye & posture break';
+              final subtitle = thermal
+                  ? 'Avoid filming or charging under heat; we paused background video preloads.'
+                  : 'Look 20 ft away for 20s and stretch your neck & wrists.';
+
+              return Positioned(
+                top: MediaQuery.of(context).padding.top + 8,
+                left: 14,
+                right: 14,
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF131A26).withValues(alpha: 0.96),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: accent.withValues(alpha: 0.55)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.4),
+                          blurRadius: 14,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              thermal
+                                  ? Icons.thermostat_rounded
+                                  : Icons.self_improvement_rounded,
+                              size: 18,
+                              color: accent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                title,
+                                style: dm(
+                                  sz: 13,
+                                  w: FontWeight.w700,
+                                  c: Colors.white,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () {
+                                if (thermal) {
+                                  health.dismissThermalWarning();
+                                } else {
+                                  health.dismissBreakReminder();
+                                }
+                              },
+                              child: const Icon(
+                                Icons.close_rounded,
+                                size: 18,
+                                color: Colors.white60,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          subtitle,
+                          style: dm(sz: 11, c: Colors.white70, h: 1.35),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            TextButton(
+                              onPressed: () => _state.go('device-health'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                              ),
+                              child: Text(
+                                'Wellbeing & Tips',
+                                style: dm(
+                                  sz: 11,
+                                  w: FontWeight.w700,
+                                  c: accent,
+                                ),
+                              ),
+                            ),
+                            if (!thermal)
+                              TextButton(
+                                onPressed: () =>
+                                    health.snoozeBreakReminder(minutes: 15),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                ),
+                                child: Text(
+                                  'Snooze 15m',
+                                  style: dm(sz: 11, c: Colors.white70),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           if (_state.showGiftFloat) GiftFloat(state: _state),
           if (_state.isAppLocked) _buildLockScreen(),
         ],
@@ -347,6 +486,8 @@ class _RootShellState extends State<RootShell> {
         return SoundSettingsScreen(state: _state);
       case 'privacy-security':
         return PrivacySecurityScreen(state: _state);
+      case 'device-health':
+        return DeviceHealthScreen(state: _state);
       case 'music-admin':
         return const MusicManagementAdmin();
       case 'artist_auth':

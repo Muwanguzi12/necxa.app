@@ -2124,6 +2124,19 @@ class _MoreOptionsSheet extends StatelessWidget {
                   color: C.purple,
                 ),
               ),
+              const SizedBox(height: 16),
+              GestureDetector(
+                onTap: () {
+                  Navigator.pop(context);
+                  state.go('device-health');
+                },
+                child: const _SheetBtn(
+                  label: 'Battery & Wellbeing',
+                  subtitle: 'Device health, break reminders & safety tips',
+                  icon: Icons.health_and_safety_outlined,
+                  color: C.green,
+                ),
+              ),
               const SizedBox(height: 24),
               Align(
                 alignment: Alignment.centerLeft,

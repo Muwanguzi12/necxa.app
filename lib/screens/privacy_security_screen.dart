@@ -66,10 +66,16 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
             ),
 
             const SizedBox(height: 32),
-            _sectionHeader('LEGAL & POLICIES'),
+            _sectionHeader('LEGAL, WELLBEING & POLICIES'),
             _actionTile('Community & Content Guidelines', 'View the Necxa network rules', Icons.policy_outlined, () {
               Navigator.push(context, MaterialPageRoute(builder: (_) => const PoliciesScreen()));
             }),
+            _actionTile(
+              'Battery, Device & User Wellbeing',
+              'Battery saver controls, thermal care, break reminders & safety tips',
+              Icons.health_and_safety_outlined,
+              () => widget.state.go('device-health'),
+            ),
             
             const SizedBox(height: 32),
             _sectionHeader('DATA MANAGEMENT'),

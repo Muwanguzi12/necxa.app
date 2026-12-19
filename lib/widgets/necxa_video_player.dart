@@ -5,6 +5,7 @@ import 'package:audioplayers/audioplayers.dart';
 import '../theme.dart';
 import '../app_state.dart';
 import '../services/video_preload_manager.dart';
+import '../services/device_health_service.dart';
 
 class NecxaVideoPlayer extends StatefulWidget {
   final String url;
@@ -29,17 +30,20 @@ class NecxaVideoPlayer extends StatefulWidget {
   State<NecxaVideoPlayer> createState() => NecxaVideoPlayerState();
 }
 
-class NecxaVideoPlayerState extends State<NecxaVideoPlayer> {
+class NecxaVideoPlayerState extends State<NecxaVideoPlayer>
+    with WidgetsBindingObserver {
   late VideoPlayerController _controller;
   VideoPlayerController? get controller => _initialized ? _controller : null;
   bool get isInitialized => _initialized;
   final AudioPlayer _audioPlayer = AudioPlayer();
   bool _initialized = false;
   bool _error = false;
+  bool _wasPlayingBeforePause = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initController();
     // audioplayers has limited web support; secondary audio tracks are only
     // used on native platforms. On web the video element carries audio.
@@ -47,6 +51,37 @@ class NecxaVideoPlayerState extends State<NecxaVideoPlayer> {
       _initAudio();
     }
     widget.state?.addListener(_onGlobalStateChange);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted || !_initialized) return;
+    final shouldPause =
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    if (shouldPause) {
+      _wasPlayingBeforePause = _controller.value.isPlaying;
+      if (_wasPlayingBeforePause) {
+        _controller.pause();
+        if (!kIsWeb && widget.audioUrl != null) {
+          _audioPlayer.pause();
+        }
+        if (mounted) setState(() {});
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_wasPlayingBeforePause &&
+          !widget.lowDataMode &&
+          DeviceHealthService.instance.shouldAutoPlayVideos) {
+        _controller.play();
+        if (!kIsWeb && widget.audioUrl != null) {
+          _audioPlayer.resume();
+        }
+        if (mounted) setState(() {});
+      }
+      _wasPlayingBeforePause = false;
+    }
   }
 
   void _onGlobalStateChange() {
@@ -98,9 +133,10 @@ class NecxaVideoPlayerState extends State<NecxaVideoPlayer> {
       
       await _updateVolume();
 
-      if (!widget.lowDataMode) {
+      if (!widget.lowDataMode &&
+          DeviceHealthService.instance.shouldAutoPlayVideos) {
         await _controller.play();
-        if (widget.audioUrl != null) {
+        if (widget.audioUrl != null && !kIsWeb) {
           await _audioPlayer.resume();
         }
       }
@@ -133,6 +169,7 @@ class NecxaVideoPlayerState extends State<NecxaVideoPlayer> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.state?.removeListener(_onGlobalStateChange);
     _controller.dispose();
     _audioPlayer.dispose();

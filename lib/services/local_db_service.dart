@@ -47,7 +47,7 @@ class LocalDbService {
     return isProperty || _propertyCategories.contains(category);
   }
 
-  static const int _dbVersion = 21;
+  static const int _dbVersion = 22;
 
   static String? _extractUrl(dynamic value) {
     if (value == null) return null;
@@ -258,6 +258,22 @@ class LocalDbService {
             'ALTER TABLE social_profiles ADD COLUMN posts_count INTEGER DEFAULT 0',
             'ALTER TABLE social_profiles ADD COLUMN reputation REAL DEFAULT 5.0',
             'ALTER TABLE social_profiles ADD COLUMN created_at TEXT',
+          ]) {
+            try {
+              await db.execute(statement);
+            } catch (_) {}
+          }
+        }
+        if (oldVersion < 22) {
+          for (final statement in [
+            'ALTER TABLE community_comments ADD COLUMN parent_id TEXT',
+            'ALTER TABLE community_comments ADD COLUMN reply_to_user_id TEXT',
+            'ALTER TABLE community_comments ADD COLUMN reply_to_user_name TEXT',
+            'ALTER TABLE community_comments ADD COLUMN gift_badge TEXT',
+            'ALTER TABLE community_comments ADD COLUMN likes_count INTEGER DEFAULT 0',
+            'ALTER TABLE community_comments ADD COLUMN is_liked INTEGER DEFAULT 0',
+            'ALTER TABLE community_comments ADD COLUMN creator_liked INTEGER DEFAULT 0',
+            'ALTER TABLE community_comments ADD COLUMN is_pinned INTEGER DEFAULT 0',
           ]) {
             try {
               await db.execute(statement);
@@ -516,6 +532,14 @@ class LocalDbService {
         user_avatar TEXT,
         user_profile_url TEXT,
         content TEXT,
+        parent_id TEXT,
+        reply_to_user_id TEXT,
+        reply_to_user_name TEXT,
+        gift_badge TEXT,
+        likes_count INTEGER DEFAULT 0,
+        is_liked INTEGER DEFAULT 0,
+        creator_liked INTEGER DEFAULT 0,
+        is_pinned INTEGER DEFAULT 0,
         sync_status TEXT DEFAULT 'synced',
         idempotency_key TEXT,
         target_type TEXT DEFAULT 'post',
@@ -1620,16 +1644,40 @@ class LocalDbService {
 
   // ─── Comments API ────────────────────────────────────────────────────────
 
+  static String? _encodeGiftBadge(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is String) return raw.trim().isEmpty ? null : raw.trim();
+    if (raw is Map && raw.isNotEmpty) return jsonEncode(raw);
+    return null;
+  }
+
+  static int _sqlBool(dynamic raw) {
+    if (raw == true || raw == 1 || raw == '1') return 1;
+    if (raw is String && raw.trim().toLowerCase() == 'true') return 1;
+    return 0;
+  }
+
   Future<void> saveComments(
     String postId,
-    List<Map<String, dynamic>> comments,
-  ) async {
+    List<Map<String, dynamic>> comments, {
+    bool replaceSynced = false,
+  }) async {
     final db = await database;
+    if (replaceSynced) {
+      await db.delete(
+        'community_comments',
+        where: "post_id = ? AND COALESCE(sync_status, 'synced') != 'pending'",
+        whereArgs: [postId],
+      );
+    }
     final batch = db.batch();
     for (var c in comments) {
       final identity = c['metadata']?['identity'] ?? c['identity'];
       final prof = c['profiles'] ?? c['user'] ?? identity;
       final userId = c['user_id'] ?? c['author_id'] ?? identity?['user_id'];
+      final giftBadgeJson = _encodeGiftBadge(
+        c['gift_badge'] ?? c['giftBadge'] ?? c['metadata']?['gift_badge'],
+      );
       batch.insert('community_comments', {
         'id': c['id'],
         'post_id': postId,
@@ -1649,6 +1697,14 @@ class LocalDbService {
             prof?['user_profile_url'] ??
             "https://necxa.app/u/$userId",
         'content': c['content'],
+        'parent_id': c['parent_id'] ?? c['parentId'] ?? c['metadata']?['parent_id'],
+        'reply_to_user_id': c['reply_to_user_id'] ?? c['replyToUserId'],
+        'reply_to_user_name': c['reply_to_user_name'] ?? c['replyToUserName'],
+        'gift_badge': giftBadgeJson,
+        'likes_count': (c['likes_count'] as num?)?.toInt() ?? 0,
+        'is_liked': _sqlBool(c['is_liked'] ?? c['viewerHasLiked']),
+        'creator_liked': _sqlBool(c['creator_liked'] ?? c['creatorLiked']),
+        'is_pinned': _sqlBool(c['is_pinned'] ?? c['isPinned']),
         'sync_status': c['sync_status'] ?? 'synced',
         'idempotency_key': c['idempotency_key'],
         'target_type': c['target_type'] ?? 'post',
@@ -1667,6 +1723,10 @@ class LocalDbService {
     required String targetType,
     String? userName,
     String? userAvatar,
+    String? parentId,
+    String? replyToUserId,
+    String? replyToUserName,
+    Map<String, dynamic>? giftBadge,
   }) async {
     final createdAt = DateTime.now().toUtc().toIso8601String();
     final comment = <String, dynamic>{
@@ -1677,6 +1737,14 @@ class LocalDbService {
       'user_avatar': userAvatar,
       'user_profile_url': 'https://necxa.app/u/$userId',
       'content': content,
+      'parent_id': parentId,
+      'reply_to_user_id': replyToUserId,
+      'reply_to_user_name': replyToUserName,
+      'gift_badge': _encodeGiftBadge(giftBadge),
+      'likes_count': 0,
+      'is_liked': 0,
+      'creator_liked': 0,
+      'is_pinned': 0,
       'sync_status': 'pending',
       'idempotency_key': idempotencyKey,
       'target_type': targetType,
@@ -1707,13 +1775,66 @@ class LocalDbService {
     );
   }
 
+  Future<void> updateCachedCommentLike({
+    required String commentId,
+    required bool isLiked,
+    required int likesCount,
+    bool? creatorLiked,
+  }) async {
+    final db = await database;
+    await db.update(
+      'community_comments',
+      {
+        'is_liked': isLiked ? 1 : 0,
+        'likes_count': likesCount < 0 ? 0 : likesCount,
+        if (creatorLiked != null) 'creator_liked': creatorLiked ? 1 : 0,
+      },
+      where: 'id = ?',
+      whereArgs: [commentId],
+    );
+  }
+
+  Future<void> updateCachedCommentPin({
+    required String postId,
+    required String commentId,
+    required bool isPinned,
+  }) async {
+    final db = await database;
+    if (isPinned) {
+      await db.update(
+        'community_comments',
+        {'is_pinned': 0},
+        where: 'post_id = ?',
+        whereArgs: [postId],
+      );
+    }
+    await db.update(
+      'community_comments',
+      {'is_pinned': isPinned ? 1 : 0},
+      where: 'id = ? AND post_id = ?',
+      whereArgs: [commentId, postId],
+    );
+  }
+
+  Future<void> deleteCachedComment({
+    required String postId,
+    required String commentId,
+  }) async {
+    final db = await database;
+    await db.delete(
+      'community_comments',
+      where: 'post_id = ? AND (id = ? OR parent_id = ?)',
+      whereArgs: [postId, commentId, commentId],
+    );
+  }
+
   Future<List<Map<String, dynamic>>> getCachedComments(String postId) async {
     final db = await database;
     return await db.query(
       'community_comments',
       where: 'post_id = ?',
       whereArgs: [postId],
-      orderBy: 'created_at DESC',
+      orderBy: 'is_pinned DESC, created_at DESC',
     );
   }
 

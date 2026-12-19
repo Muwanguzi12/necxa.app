@@ -59,6 +59,14 @@ class _CommunityGuidelines extends StatelessWidget {
         const SizedBox(height: 24),
         _buildSectionTitle('4. 10-Day Property Exclusivity & Transparency'),
         _buildSectionText('When a listing owner or agent lists a house or property on Necxa, they are not allowed to give out that house off-platform for 10 days from listing. After the 10-day window finishes, if the property has not been taken through Necxa, the owner or agent is free to give it out to any other person off-platform or on any other platform.'),
+
+        const SizedBox(height: 24),
+        _buildSectionTitle('5. Device Health, Battery & User Wellbeing'),
+        _buildSectionText(
+          '• Battery & Thermal Care: Necxa pauses feed videos and background polling when minimized, skips heavy video preloads in Battery Saver mode, and avoids holding unnecessary screen wake locks when battery is low or warm. Avoid streaming live video or rendering HD clips while fast-charging in hot conditions.\n'
+          '• Eye & Posture Health: Follow the 20-20-20 rule (look 20 feet away for 20 seconds every 20 minutes), keep your screen at comfortable brightness at night, and hold your phone near eye level.\n'
+          '• Physical & Road Safety: Never browse, film, or message while driving, cycling, or walking near traffic, and keep earphone volume at safe levels.',
+        ),
       ],
     );
   }
