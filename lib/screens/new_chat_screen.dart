@@ -256,6 +256,52 @@ class _NewChatScreenState extends State<NewChatScreen>
           'New Message',
           style: syne(sz: 20, w: FontWeight.w800, c: C.text),
         ),
+        actions: [
+          ListenableBuilder(
+            listenable: widget.state,
+            builder: (context, _) {
+              final unread = widget.state.unreadNotificationCount;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: IconButton(
+                  tooltip: 'Notifications',
+                  onPressed: () => widget.state.go('creator-chat-list'),
+                  icon: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Icon(
+                        Icons.notifications_none_rounded,
+                        color: C.text,
+                        size: 24,
+                      ),
+                      if (unread > 0)
+                        Positioned(
+                          top: -4,
+                          right: -5,
+                          child: Container(
+                            constraints: const BoxConstraints(minWidth: 16),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: C.red,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              unread > 99 ? '99+' : '$unread',
+                              textAlign: TextAlign.center,
+                              style: dm(sz: 9, c: C.text, w: FontWeight.w800),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
         bottom: TabBar(
           controller: _tabs,
           indicatorColor: C.brand,
