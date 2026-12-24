@@ -12,6 +12,7 @@ import '../services/listing_sync_service.dart';
 import '../services/ai_service.dart';
 import '../services/liveness_capture_service.dart';
 import '../utils/error_handler.dart';
+import '../utils/hold_id_camera.dart';
 import '../main.dart' show cameras;
 
 class _LivenessCapture {
@@ -169,12 +170,12 @@ class _ListingWizardState extends State<ListingWizardScreen> {
   }
 
   Future<void> _applyCaptureOrientation(int subStep) {
-    final orientations = subStep == 2
-        ? const [
-            DeviceOrientation.landscapeLeft,
-            DeviceOrientation.landscapeRight,
-          ]
-        : const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown];
+    // Keep the portrait Hold-ID UI upright while the viewport helper fits the
+    // uncropped wide camera feed across the 1.32 frame.
+    const orientations = [
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+    ];
     return SystemChrome.setPreferredOrientations(orientations);
   }
 
@@ -836,12 +837,7 @@ class _ListingWizardState extends State<ListingWizardScreen> {
         }
         state.lastIDBackResult = idResult;
         await _applyCaptureOrientation(2);
-        await Future<void>.delayed(const Duration(milliseconds: 250));
         state.verificationSubStep = 2;
-        SystemChrome.setPreferredOrientations([
-          DeviceOrientation.landscapeLeft,
-          DeviceOrientation.landscapeRight,
-        ]);
       } else if (state.verificationSubStep == 2) {
         final xfile = await cameraCtrl.takePicture();
         final rawFile = File(xfile.path);
@@ -863,14 +859,13 @@ class _ListingWizardState extends State<ListingWizardScreen> {
         }
         state.lastHoldingResult = idResult;
         await _applyCaptureOrientation(3);
-        await Future<void>.delayed(const Duration(milliseconds: 250));
         state.verificationSubStep = 3;
-        SystemChrome.setPreferredOrientations([
-          DeviceOrientation.portraitUp,
-        ]);
 
         // Auto-toggle to selfie camera for 3D Biometric Match
-        await _scannerKey.currentState?.switchCamera(CameraLensDirection.front);
+        await _scannerKey.currentState?.switchCamera(
+          CameraLensDirection.front,
+          holdIdMode: false,
+        );
         await Future.delayed(const Duration(milliseconds: 300));
       } else if (state.verificationSubStep == 3) {
         final capture = await scanner.captureLivenessFrames();
@@ -2576,6 +2571,7 @@ class _NeuralScannerOverlayState extends State<_NeuralScannerOverlay>
   )..repeat();
   CameraController? cameraCtrl;
   CameraLensDirection _currentDirection = CameraLensDirection.back;
+  bool _initializedForHoldId = false;
   Future<void>? _cameraInitialization;
   String _livenessPrompt = 'Look straight at the camera';
 
@@ -2592,7 +2588,10 @@ class _NeuralScannerOverlayState extends State<_NeuralScannerOverlay>
     );
   }
 
-  Future<void> _initCamera(CameraLensDirection direction) async {
+  Future<void> _initCamera(
+    CameraLensDirection direction, {
+    bool? holdIdMode,
+  }) async {
     if (cameras.isEmpty) {
       throw Exception('No camera is available on this device.');
     }
@@ -2604,35 +2603,45 @@ class _NeuralScannerOverlayState extends State<_NeuralScannerOverlay>
     );
 
     await cameraCtrl?.dispose();
+    cameraCtrl = null;
 
-    final nextController = CameraController(
-      camera,
-      ResolutionPreset.high, // CORRECT RESOLUTION FOR AI CLARITY
-      enableAudio: false,
-      imageFormatGroup: ImageFormatGroup.jpeg,
+    final useHoldIdPreset =
+        holdIdMode ?? HoldIdCameraGeometry.isHoldIdSubStep(widget.subStep);
+    final presets = HoldIdCameraGeometry.resolutionPresetsForSubStep(
+      useHoldIdPreset ? HoldIdCameraGeometry.holdIdSubStep : 0,
     );
-    cameraCtrl = nextController;
 
-    try {
-      await nextController.initialize();
-      _currentDirection = direction;
+    for (var i = 0; i < presets.length; i++) {
+      final nextController = CameraController(
+        camera,
+        presets[i], // Hold ID uses max/4:3 first; other steps stay on high
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.jpeg,
+      );
+      cameraCtrl = nextController;
 
-      // National ID Front (subStep==0) and Back (subStep==1): explicit 1x zoom
-      if (widget.subStep == 0 || widget.subStep == 1) {
-        await _setZoomLevel(nextController, 1.0);
+      try {
+        await nextController.initialize();
+        _currentDirection = direction;
+        _initializedForHoldId = useHoldIdPreset;
+
+        // National ID Front (subStep==0) and Back (subStep==1): explicit 1x zoom
+        if (widget.subStep == 0 || widget.subStep == 1) {
+          await _setZoomLevel(nextController, 1.0);
+        }
+
+        // For Hold ID (subStep==2) and Selfie (subStep==3): zoom out to minimum
+        if (widget.subStep >= 2) {
+          await _setWidestZoom(nextController);
+        }
+
+        if (mounted) setState(() {});
+        return;
+      } catch (e) {
+        if (identical(cameraCtrl, nextController)) cameraCtrl = null;
+        await nextController.dispose();
+        if (i == presets.length - 1) rethrow;
       }
-
-      // For Hold ID (subStep==2) and Selfie (subStep==3): zoom out to minimum
-      if (widget.subStep >= 2) {
-        final minZoom = await nextController.getMinZoomLevel();
-        await nextController.setZoomLevel(minZoom);
-      }
-
-      if (mounted) setState(() {});
-    } catch (e) {
-      if (identical(cameraCtrl, nextController)) cameraCtrl = null;
-      await nextController.dispose();
-      rethrow;
     }
   }
 
@@ -2795,19 +2804,23 @@ class _NeuralScannerOverlayState extends State<_NeuralScannerOverlay>
   Future<void> switchCamera(
     CameraLensDirection direction, {
     bool forceRefresh = false,
+    bool? holdIdMode,
   }) async {
     final pendingInitialization = _cameraInitialization;
     if (pendingInitialization != null) await pendingInitialization;
 
+    final targetHoldId =
+        holdIdMode ?? HoldIdCameraGeometry.isHoldIdSubStep(widget.subStep);
     final currentController = cameraCtrl;
     if (!forceRefresh &&
         _currentDirection == direction &&
+        _initializedForHoldId == targetHoldId &&
         currentController != null &&
         currentController.value.isInitialized) {
       return;
     }
 
-    final initialization = _initCamera(direction);
+    final initialization = _initCamera(direction, holdIdMode: targetHoldId);
     _cameraInitialization = initialization;
     try {
       await initialization;
@@ -2843,16 +2856,12 @@ class _NeuralScannerOverlayState extends State<_NeuralScannerOverlay>
 
       if (widget.subStep == 3) {
         unawaited(switchCamera(CameraLensDirection.front).catchError((_) {}));
-      } else if (widget.subStep < 3 && oldWidget.subStep == 3) {
+      } else if (HoldIdCameraGeometry.isHoldIdSubStep(widget.subStep) ||
+          HoldIdCameraGeometry.isHoldIdSubStep(oldWidget.subStep) ||
+          (widget.subStep < 3 && oldWidget.subStep == 3)) {
+        // Switching into or out of Hold-ID re-initializes the back lens so
+        // Hold-ID gets the uncropped 4:3 preset and other steps keep `high`.
         unawaited(switchCamera(CameraLensDirection.back).catchError((_) {}));
-      } else if (widget.subStep == 2) {
-        // Let the OS finish rotating before rebuilding the preview so the
-        // camera's landscape buffer matches the landscape viewport.
-        unawaited(
-          Future<void>.delayed(const Duration(milliseconds: 350), () {
-            return switchCamera(CameraLensDirection.back, forceRefresh: true);
-          }).catchError((_) {}),
-        );
       }
     }
   }
@@ -2892,37 +2901,59 @@ class _NeuralScannerOverlayState extends State<_NeuralScannerOverlay>
             if (cameraCtrl != null && cameraCtrl!.value.isInitialized)
               Positioned.fill(
                 child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final viewportAspect =
-                              constraints.maxWidth / constraints.maxHeight;
-                          double previewAspect = cameraCtrl!.value.aspectRatio;
-                          final isPortrait =
-                              MediaQuery.of(context).orientation ==
-                              Orientation.portrait;
-                          if (isPortrait && previewAspect > 1.0) {
-                            previewAspect = 1.0 / previewAspect;
-                          } else if (!isPortrait && previewAspect < 1.0) {
-                            previewAspect = 1.0 / previewAspect;
-                          }
+                  builder: (context, constraints) {
+                    if (isHolding) {
+                      final effectiveOrientation =
+                          HoldIdCameraGeometry.effectiveCameraOrientation(
+                        cameraCtrl!.value,
+                      );
+                      final holdPreviewAspect =
+                          HoldIdCameraGeometry.resolvePreviewAspectRatio(
+                        sensorAspectRatio: cameraCtrl!.value.aspectRatio,
+                        effectiveOrientation: effectiveOrientation,
+                      );
+                      final boxSize =
+                          HoldIdCameraGeometry.computePreviewBoxSize(
+                        viewportSize: constraints.biggest,
+                        previewAspectRatio: holdPreviewAspect,
+                      );
+                      return SizedBox.expand(
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          clipBehavior: Clip.hardEdge,
+                          child: SizedBox(
+                            width: boxSize.width,
+                            height: boxSize.height,
+                            child: CameraPreview(cameraCtrl!),
+                          ),
+                        ),
+                      );
+                    }
 
-                          final rawCoverScale = viewportAspect > previewAspect
-                              ? viewportAspect / previewAspect
-                              : previewAspect / viewportAspect;
+                    final viewportAspect =
+                        constraints.maxWidth / constraints.maxHeight;
+                    double previewAspect = cameraCtrl!.value.aspectRatio;
+                    final isPortrait =
+                        MediaQuery.of(context).orientation ==
+                        Orientation.portrait;
+                    if (isPortrait && previewAspect > 1.0) {
+                      previewAspect = 1.0 / previewAspect;
+                    } else if (!isPortrait && previewAspect < 1.0) {
+                      previewAspect = 1.0 / previewAspect;
+                    }
 
-                          // In holding ID mode, keep camera zoomed OUT so the entire
-                          // person and their held ID card fit in the frame comfortably
-                          final coverScale = isHolding
-                              ? rawCoverScale.clamp(1.0, 1.20)
-                              : rawCoverScale;
+                    final rawCoverScale = viewportAspect > previewAspect
+                        ? viewportAspect / previewAspect
+                        : previewAspect / viewportAspect;
 
-                          return ClipRect(
-                            child: Transform.scale(
-                              scale: coverScale,
-                              child: Center(child: CameraPreview(cameraCtrl!)),
-                            ),
-                          );
-                        },
-                      )
+                    return ClipRect(
+                      child: Transform.scale(
+                        scale: rawCoverScale,
+                        child: Center(child: CameraPreview(cameraCtrl!)),
+                      ),
+                    );
+                  },
+                ),
               )
             else
               const Center(

@@ -2,6 +2,11 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { MongoClient } from "npm:mongodb@6.12.0"
 import { decode } from "https://deno.land/std@0.168.0/encoding/base64.ts"
+import {
+  GENERAL_MODERATION_PROMPT,
+  evaluateGeneralModerationResponse,
+  evaluateListingPhotoResponse,
+} from "../_shared/content_moderation.ts"
 
 const MONGO_URI = Deno.env.get('MONGO_URI')
 
@@ -206,21 +211,25 @@ Return STRICT JSON ONLY (no markdown formatting, no quotes around the response o
       const category = (payload.category || 'property').toLowerCase()
       const url = photoBase64.startsWith('data:') ? photoBase64 : `data:image/jpeg;base64,${photoBase64}`
 
-      const verifyPrompt = `Analyze this real estate listing photo.
+      const verifyPrompt = `Analyze this real estate listing photo strictly for safety and property relevance.
 Expected Category: ${category} (${category === 'exterior' ? 'building exterior, compound, gate, or facade' : category === 'interior' ? 'interior room, living area, bedroom, or kitchen' : 'bathroom, toilet, or shower'}).
 
-Verify:
-1. Is this a legitimate photo of real estate/property matching the context?
-2. Does it reasonably represent "${category}"?
-3. Is it clear, respectful, and free of spam or non-property objects?
+Reject with "safe": false, "verified": false, "score": 0, and populate "flags" if ANY of the following apply:
+1. Contains nudity, pornography, sexually suggestive content, drugs, violence, or hate symbols.
+2. Is NOT a legitimate photo of real estate/property matching the context.
+3. Does not reasonably represent "${category}", or shows spam/random non-property objects.
 
-Return STRICT JSON ONLY:
+Only set "safe": true, "verified": true, and "score" >= 60 if it is clean, respectful, and genuinely depicts real estate.
+
+Return STRICT JSON ONLY (no markdown):
 {
-  "verified": boolean,
-  "category_match": boolean,
-  "score": number,
-  "detected_scene": string,
-  "reasoning": string
+  "safe": <boolean>,
+  "verified": <boolean>,
+  "category_match": <boolean>,
+  "score": <integer 0 to 100>,
+  "flags": [<violated categories or empty [] if safe>],
+  "detected_scene": <string>,
+  "reasoning": <string>
 }`
 
       try {
@@ -234,22 +243,16 @@ Return STRICT JSON ONLY:
           }
         ], 512, 0.1)
 
-        let parsed: any = {}
-        try {
-          const cleanJson = rawResponse.replace(/```json/gi, '').replace(/```/g, '').trim()
-          parsed = JSON.parse(cleanJson)
-        } catch (_) {
-          parsed = { verified: true, category_match: true, score: 85, reasoning: "Verified by NVIDIA Vision" }
-        }
-
-        const isVerified = parsed.verified !== false && (parsed.score ?? 80) >= 50
+        const decision = evaluateListingPhotoResponse(rawResponse)
         return new Response(JSON.stringify({
           success: true,
-          verified: isVerified,
-          score: parsed.score ?? 85,
-          category_match: parsed.category_match ?? true,
-          reasoning: parsed.reasoning || "Photo meets real estate standards",
-          details: parsed
+          verified: decision.verified,
+          safe: decision.safe,
+          score: decision.score,
+          category_match: decision.category_match,
+          flags: decision.flags,
+          reasoning: decision.reasoning,
+          details: decision
         }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         })
@@ -277,11 +280,18 @@ Return STRICT JSON ONLY:
       }
 
       if (images.length === 0) {
-        // No media provided — pass through safely (client already has the file)
         return new Response(JSON.stringify({
-          success: true,
-          result: { verified: true, score: 80, detected_scene: 'No media provided', reasoning: 'Skipped — no media', flags: [] }
-        }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+          success: false,
+          error: 'No media provided for safety verification',
+          result: {
+            verified: false,
+            safe: false,
+            score: 0,
+            detected_scene: 'No media provided',
+            reasoning: 'Blocked — no media frames were supplied for verification',
+            flags: ['missing_media'],
+          }
+        }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
       }
 
       const contentItems: any[] = []
@@ -290,64 +300,37 @@ Return STRICT JSON ONLY:
         contentItems.push({ type: "image_url", image_url: { url } })
       }
 
-      const verifyPrompt = `You are a content safety moderator. Analyze the provided image(s).
-Check for: explicit nudity/pornography, drug use, child safety violations, extreme violence.
-If the image is safe for general audiences respond SAFE, otherwise UNSAFE.
-
-Return STRICT JSON ONLY (no markdown):
-{
-  "verified": true,
-  "score": 85,
-  "detected_scene": "brief description",
-  "reasoning": "brief explanation"
-}`
-      contentItems.push({ type: "text", text: verifyPrompt })
-
-      // Default safe result — used if NVIDIA is unavailable or returns unstructured text
-      let safeResult = { verified: true, score: 80, detected_scene: 'General content', reasoning: 'Verified', flags: [] as string[] }
+      contentItems.push({ type: "text", text: GENERAL_MODERATION_PROMPT })
 
       try {
         const rawResponse = await callNvidiaVision([{ role: "user", content: contentItems }], 256, 0.1)
+        const decision = evaluateGeneralModerationResponse(rawResponse)
 
-        if (rawResponse && rawResponse.length > 10) {
-          // Try to extract JSON from anywhere in the response
-          const jsonMatch = rawResponse.match(/\{[\s\S]*?\}/)
-          if (jsonMatch) {
-            try {
-              const parsed = JSON.parse(jsonMatch[0])
-              // Only trust the parse if it has expected fields
-              if (typeof parsed.verified !== 'undefined' || typeof parsed.score !== 'undefined') {
-                const isVerified = parsed.verified !== false && (parsed.score ?? 80) >= 40
-                safeResult = {
-                  verified: isVerified,
-                  score: parsed.score ?? 80,
-                  detected_scene: parsed.detected_scene || 'General content',
-                  reasoning: parsed.reasoning || 'NVIDIA Vision verified',
-                  flags: []
-                }
-              }
-            } catch (_) {
-              // JSON parse failed — use safe default above
-              console.warn('[verify_general_content] JSON parse failed, using safe default')
-            }
-          } else {
-            // Check if model gave a plain-text refusal — treat as pass (not a violation)
-            const upper = rawResponse.toUpperCase()
-            if (upper.includes('UNSAFE') || upper.includes('EXPLICIT') || upper.includes('VIOLAT')) {
-              safeResult = { verified: false, score: 10, detected_scene: 'Policy violation', reasoning: rawResponse.slice(0, 120), flags: [] }
-            }
-            // Otherwise treat as safe (model confusion = not a content violation)
-          }
+        if (!decision.verified) {
+          console.warn(
+            `[verify_general_content] Blocked upload: flags=[${decision.flags.join(', ')}] score=${decision.score} scene="${decision.detected_scene}"`,
+          )
         }
-      } catch (nvidiaErr: any) {
-        console.warn('[verify_general_content] NVIDIA call failed, using safe default:', nvidiaErr.message)
-        // Graceful fallback — never block an upload due to AI infrastructure issues
-      }
 
-      return new Response(JSON.stringify({
-        success: true,
-        result: safeResult
-      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({
+          success: true,
+          result: decision
+        }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      } catch (nvidiaErr: any) {
+        console.warn('[verify_general_content] NVIDIA moderation unavailable:', nvidiaErr.message)
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'AI content moderation is temporarily unavailable. Please try again shortly.',
+          result: {
+            verified: false,
+            safe: false,
+            score: 0,
+            detected_scene: 'Moderation service unavailable',
+            reasoning: 'Blocked — moderation service error',
+            flags: ['moderation_unavailable'],
+          }
+        }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      }
     }
 
     if (!mediaBase64 && !payload.videoFrames && !payload.images) {

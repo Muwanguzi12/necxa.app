@@ -51,4 +51,49 @@ void main() {
       expect(payload['payload']['userId'], 'user-3');
     });
   });
+
+  group('content moderation fail-closed gating', () {
+    test('rejects unverified, flagged, or safe=false moderation responses', () {
+      final refused = NecxaAI.normalizeModerationResponse({
+        'success': true,
+        'result': {
+          'verified': true,
+          'safe': false,
+          'score': 0,
+          'flags': ['pornography'],
+          'reasoning': 'Explicit adult content detected',
+        },
+      });
+      expect(NecxaAI.moderationVerified(refused), isFalse);
+
+      final flaggedEvenIfVerified = NecxaAI.normalizeModerationResponse({
+        'success': true,
+        'result': {
+          'verified': true,
+          'score': 85,
+          'flags': ['pornography'],
+        },
+      });
+      expect(NecxaAI.moderationVerified(flaggedEvenIfVerified), isFalse);
+
+      final missingResult = NecxaAI.normalizeModerationResponse({
+        'success': true,
+      });
+      expect(NecxaAI.moderationVerified(missingResult), isFalse);
+    });
+
+    test('accepts explicit clean moderation verdict', () {
+      final clean = NecxaAI.normalizeModerationResponse({
+        'success': true,
+        'result': {
+          'verified': true,
+          'safe': true,
+          'score': 92,
+          'flags': <String>[],
+          'detected_scene': 'Scenic landscape photo',
+        },
+      });
+      expect(NecxaAI.moderationVerified(clean), isTrue);
+    });
+  });
 }

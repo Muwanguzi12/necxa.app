@@ -199,7 +199,7 @@ class NecxaAI {
       if (res.data != null && res.data is Map) {
         final data = Map<String, dynamic>.from(res.data);
         if (data['success'] == true) {
-          return data;
+          return normalizeModerationResponse(data);
         }
       }
       throw Exception(res.data?['error'] ?? 'NVIDIA photo verification failed');
@@ -219,11 +219,13 @@ class NecxaAI {
               );
         final streamed = await req.send().timeout(_imageVerificationTimeout);
         final body = await streamed.stream.bytesToString();
-        return _decodeWorkerResponse(
+        final decoded = _decodeWorkerResponse(
           body: body,
           statusCode: streamed.statusCode,
           operation: 'Photo verification',
         );
+        if (decoded['success'] == false) return decoded;
+        return normalizeModerationResponse(decoded);
       } catch (workerErr) {
         debugPrint('⚡ Worker photo verify failed: $workerErr');
         return {
@@ -347,22 +349,31 @@ class NecxaAI {
     final result = rawResult is Map
         ? Map<String, dynamic>.from(rawResult)
         : <String, dynamic>{};
-    final verified = result['verified'] == true;
+    final flags = List<String>.from(result['flags'] as List? ?? const []);
+    final verified =
+        result['verified'] == true &&
+        result['safe'] != false &&
+        flags.isEmpty;
     return {
       ...response,
       'success': response['success'] == true,
       'result': {
         ...result,
         'verified': verified,
-        'flags': List<String>.from(result['flags'] as List? ?? const []),
+        'safe': verified,
+        'flags': flags,
       },
     };
   }
 
-  static bool moderationVerified(Map<String, dynamic> response) =>
-      response['success'] == true &&
-      response['result'] is Map &&
-      (response['result'] as Map)['verified'] == true;
+  static bool moderationVerified(Map<String, dynamic> response) {
+    if (response['success'] != true) return false;
+    final result = response['result'];
+    if (result is! Map) return false;
+    final flags = result['flags'];
+    if (flags is List && flags.isNotEmpty) return false;
+    return result['verified'] == true && result['safe'] != false;
+  }
 
   // ── TEXT STUDIO: AUDIO TRANSCRIPTION VIA SUPABASE 2 ───────────────────────
   /// Uses the AI/Finance Supabase project as the authenticated gateway. The

@@ -840,16 +840,17 @@ class _UploadScreenState extends State<UploadScreen>
             'AI verification is temporarily unavailable. Please try again.',
       );
     }
-    final result = report['result'];
-    final verified =
-        NecxaAI.moderationVerified(report) ||
-        report['verified'] == true ||
-        report['safe'] == true ||
-        (result is Map && result['verified'] == true);
-    if (!verified) {
-      throw Exception('AI verification flagged this media for review');
+    final normalized = NecxaAI.normalizeModerationResponse(report);
+    if (!NecxaAI.moderationVerified(normalized)) {
+      final result = normalized['result'];
+      final reason = result is Map ? result['reasoning']?.toString() : null;
+      throw Exception(
+        reason != null && reason.isNotEmpty
+            ? 'AI safety blocked this media: $reason'
+            : 'AI verification flagged this media for review',
+      );
     }
-    return {...report, 'verified': true};
+    return {...normalized, 'verified': true};
   }
 
   Future<void> _ensureVisualVerification(List<File> files) async {
