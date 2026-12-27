@@ -96,13 +96,71 @@ class NecxaAI {
   //            /api/assistant/chat/sync
   static const String _workerBase =
       'https://necxa-ai-engine.knestars.workers.dev';
+  static const String _sp2BaseUrl = String.fromEnvironment(
+    'NECXA_FINANCE_SUPABASE_URL',
+    defaultValue: 'https://ayvescksetiuekoyfqar.supabase.co',
+  );
+  static const String _sp2PublishableKey = String.fromEnvironment(
+    'NECXA_FINANCE_SUPABASE_PUBLISHABLE_KEY',
+    defaultValue: 'sb_publishable_Bc_CXsA3BiuP36E4KxgkYQ_QmvyV7HT',
+  );
   static const String _identityVerificationUrl =
-      'https://ayvescksetiuekoyfqar.supabase.co/functions/v1/verify-identity-shard';
-  static const String _identityVerificationPublishableKey =
-      'sb_publishable_Bc_CXsA3BiuP36E4KxgkYQ_QmvyV7HT';
+      '$_sp2BaseUrl/functions/v1/verify-identity-shard';
+  static const String _identityVerificationPublishableKey = _sp2PublishableKey;
   static const Duration _imageVerificationTimeout = Duration(seconds: 45);
   static const Duration _videoVerificationTimeout = Duration(seconds: 90);
   static const Duration _audioVerificationTimeout = Duration(seconds: 90);
+
+  /// Invokes `verify-content` on the isolated SP2 AI/Finance Supabase project
+  /// first, falling back to primary SP1 if SP2 is unreachable.
+  static Future<Map<String, dynamic>> _invokeVerifyContent(
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    Object? sp2Error;
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$_sp2BaseUrl/functions/v1/verify-content'),
+            headers: {
+              'apikey': _sp2PublishableKey,
+              'Authorization': 'Bearer $_sp2PublishableKey',
+              'Content-Type': 'application/json',
+              ..._aiHeaders(),
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(timeout);
+
+      final decoded = response.body.isEmpty ? null : jsonDecode(response.body);
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      final errMsg = decoded is Map ? decoded['error']?.toString() : null;
+      throw Exception(
+        errMsg ?? 'SP2 verify-content returned ${response.statusCode}',
+      );
+    } catch (e) {
+      sp2Error = e;
+      debugPrint(
+        '⚡ SP2 verify-content unavailable ($e), trying primary Supabase fallback...',
+      );
+    }
+
+    try {
+      final res = await Supabase.instance.client.functions
+          .invoke('verify-content', headers: _aiHeaders(), body: body)
+          .timeout(timeout);
+      if (res.data is Map) {
+        return Map<String, dynamic>.from(res.data);
+      }
+    } catch (sp1Err) {
+      throw Exception('SP2: $sp2Error | SP1: $sp1Err');
+    }
+    throw Exception('verify-content returned an invalid response');
+  }
 
   static String _verificationRequestError(Object error, String mediaLabel) {
     if (error is TimeoutException) {
@@ -180,32 +238,22 @@ class NecxaAI {
   }
 
   // ── WORKER: PHOTO MODERATION ──────────────────────────────────────────────
-  /// Submits a photo to the Supabase verify-content function (NVIDIA Vision).
-  /// Falls back to Cloudflare Worker on network error.
+  /// Submits a photo to the SP2 verify-content function (Nebius Cosmos / Vision),
+  /// falling back to SP1 and Cloudflare Worker.
   static Future<Map<String, dynamic>> verifyPhotoWorker(File photoFile) async {
     try {
       final base64Image = await fileToBase64(photoFile);
-      final res = await Supabase.instance.client.functions
-          .invoke(
-            'verify-content',
-            headers: _aiHeaders(),
-            body: {
-              'action': 'verify_general_content',
-              'mediaBase64': base64Image,
-            },
-          )
-          .timeout(const Duration(seconds: 25));
-
-      if (res.data != null && res.data is Map) {
-        final data = Map<String, dynamic>.from(res.data);
-        if (data['success'] == true) {
-          return normalizeModerationResponse(data);
-        }
+      final data = await _invokeVerifyContent({
+        'action': 'verify_general_content',
+        'mediaBase64': base64Image,
+      }, timeout: const Duration(seconds: 25));
+      if (data['success'] == true) {
+        return normalizeModerationResponse(data);
       }
-      throw Exception(res.data?['error'] ?? 'NVIDIA photo verification failed');
+      throw Exception(data['error'] ?? 'Photo verification failed');
     } catch (e) {
       debugPrint(
-        '⚡ NVIDIA photo verify failed, trying Cloudflare fallback: $e',
+        '⚡ SP2/SP1 photo verify failed, trying Cloudflare fallback: $e',
       );
       try {
         final req =
@@ -237,7 +285,8 @@ class NecxaAI {
   }
 
   // ── WORKER: VIDEO MODERATION (multi-frame) ────────────────────────────────
-  /// Submits up to 5 extracted video frames to Supabase verify-content (NVIDIA Vision).
+  /// Submits up to 5 extracted video frames to SP2 verify-content, falling back
+  /// to SP1 and Cloudflare Worker.
   static Future<Map<String, dynamic>> verifyVideoWorker(
     List<File> frames,
   ) async {
@@ -251,27 +300,17 @@ class NecxaAI {
         base64Frames.add(await fileToBase64(f));
       }
 
-      final res = await Supabase.instance.client.functions
-          .invoke(
-            'verify-content',
-            headers: _aiHeaders(),
-            body: {
-              'action': 'verify_general_content',
-              'videoFrames': base64Frames,
-            },
-          )
-          .timeout(const Duration(seconds: 40));
-
-      if (res.data != null && res.data is Map) {
-        final data = Map<String, dynamic>.from(res.data);
-        if (data['success'] == true) {
-          return normalizeModerationResponse(data);
-        }
+      final data = await _invokeVerifyContent({
+        'action': 'verify_general_content',
+        'videoFrames': base64Frames,
+      }, timeout: const Duration(seconds: 40));
+      if (data['success'] == true) {
+        return normalizeModerationResponse(data);
       }
-      throw Exception(res.data?['error'] ?? 'NVIDIA video verification failed');
+      throw Exception(data['error'] ?? 'Video verification failed');
     } catch (e) {
       debugPrint(
-        '⚡ NVIDIA video verify failed, trying Cloudflare fallback: $e',
+        '⚡ SP2/SP1 video verify failed, trying Cloudflare fallback: $e',
       );
       try {
         final req = http.MultipartRequest(
@@ -487,10 +526,9 @@ class NecxaAI {
     }
   }
 
-  // ── NVIDIA VISION: PROPERTY PHOTO VERIFICATION ───────────────────────────
-  /// Uses NVIDIA Vision via Supabase Edge Function `verify-content` to evaluate
-  /// real estate photos (detecting category match, quality, spam). Falls back
-  /// to Cloudflare Worker on network error.
+  // ── VISION: PROPERTY PHOTO VERIFICATION ──────────────────────────────────
+  /// Evaluates real estate photos via SP2 `verify-content` (falling back to SP1
+  /// and Cloudflare Worker on error).
   static Future<Map<String, dynamic>> verifyListingPhotoNvidia({
     required File photo,
     required String category,
@@ -498,28 +536,19 @@ class NecxaAI {
   }) async {
     try {
       final base64Image = await fileToBase64(photo);
-      final res = await Supabase.instance.client.functions
-          .invoke(
-            'verify-content',
-            headers: _aiHeaders(),
-            body: {
-              'action': 'verify_listing_photo',
-              'mediaBase64': base64Image,
-              'category': category.toLowerCase(),
-              'title': title ?? 'Property listing',
-            },
-          )
-          .timeout(const Duration(seconds: 25));
+      final data = await _invokeVerifyContent({
+        'action': 'verify_listing_photo',
+        'mediaBase64': base64Image,
+        'category': category.toLowerCase(),
+        'title': title ?? 'Property listing',
+      }, timeout: const Duration(seconds: 25));
 
-      if (res.data != null && res.data is Map) {
-        final data = Map<String, dynamic>.from(res.data);
-        if (data['success'] == true) {
-          return data;
-        }
+      if (data['success'] == true) {
+        return data;
       }
-      throw Exception(res.data?['error'] ?? 'NVIDIA photo verification failed');
+      throw Exception(data['error'] ?? 'Listing photo verification failed');
     } catch (e) {
-      debugPrint('⚡ NVIDIA photo verify failed, trying Cloudflare Worker: $e');
+      debugPrint('⚡ SP2/SP1 listing photo verify failed, trying Cloudflare Worker: $e');
       return verifyListingPhotoWorker(
         photo: photo,
         category: category,
@@ -528,10 +557,9 @@ class NecxaAI {
     }
   }
 
-  // ── NVIDIA VISION: AUTO-GENERATE LISTING DETAILS ─────────────────────────
-  /// Analyzes uploaded property photos with NVIDIA Vision (NIM) to automatically
-  /// synthesize a rich property description, detect amenities (WiFi, Pool, Parking, AC, etc.),
-  /// and suggest an attractive title and specifications.
+  // ── VISION: AUTO-GENERATE LISTING DETAILS ────────────────────────────────
+  /// Analyzes uploaded property photos via SP2 `verify-content` to synthesize
+  /// a property title, description, amenities, and visual highlights.
   static Future<Map<String, dynamic>> generateListingDetails({
     required List<File> photos,
     String? propertyType,
@@ -551,49 +579,39 @@ class NecxaAI {
         base64Images.add(await fileToBase64(f));
       }
 
-      final res = await Supabase.instance.client.functions
-          .invoke(
-            'verify-content',
-            headers: _aiHeaders(),
-            body: {
-              'action': 'generate_listing_details',
-              'images': base64Images,
-              'propertyType': propertyType,
-              'district': district,
-              'city': city,
-              'purpose': purpose,
-              'title': existingTitle,
-            },
-          )
-          .timeout(const Duration(seconds: 40));
+      final data = await _invokeVerifyContent({
+        'action': 'generate_listing_details',
+        'images': base64Images,
+        'propertyType': propertyType,
+        'district': district,
+        'city': city,
+        'purpose': purpose,
+        'title': existingTitle,
+      }, timeout: const Duration(seconds: 40));
 
-      if (res.data != null && res.data is Map) {
-        final data = Map<String, dynamic>.from(res.data);
-        if (data['success'] == true) {
-          return {
-            'success': true,
-            'title': data['title']?.toString(),
-            'description': data['description']?.toString() ?? '',
-            'amenities': List<String>.from(data['amenities'] as List? ?? []),
-            'suggested_bedrooms': data['suggested_bedrooms'] is int
-                ? data['suggested_bedrooms']
-                : null,
-            'suggested_bathrooms': data['suggested_bathrooms'] is int
-                ? data['suggested_bathrooms']
-                : null,
-            'key_features': List<String>.from(
-              data['key_features'] as List? ?? [],
-            ),
-          };
-        }
+      if (data['success'] == true) {
         return {
-          'success': false,
-          'error': data['error']?.toString() ?? 'Generation failed',
+          'success': true,
+          'title': data['title']?.toString(),
+          'description': data['description']?.toString() ?? '',
+          'amenities': List<String>.from(data['amenities'] as List? ?? []),
+          'suggested_bedrooms': data['suggested_bedrooms'] is int
+              ? data['suggested_bedrooms']
+              : null,
+          'suggested_bathrooms': data['suggested_bathrooms'] is int
+              ? data['suggested_bathrooms']
+              : null,
+          'key_features': List<String>.from(
+            data['key_features'] as List? ?? [],
+          ),
         };
       }
-      throw Exception('Invalid response from AI engine');
+      return {
+        'success': false,
+        'error': data['error']?.toString() ?? 'Generation failed',
+      };
     } catch (e) {
-      debugPrint('⚡ NVIDIA listing details generation error: $e');
+      debugPrint('⚡ Listing details generation error: $e');
       return {'success': false, 'error': e.toString()};
     }
   }
@@ -1069,20 +1087,15 @@ class NecxaAI {
 
       final base64 = await fileToBase64(frameFile);
 
-      final res = await Supabase.instance.client.functions.invoke(
-        'verify-content',
-        headers: _aiHeaders(),
-        body: {
-          'action': 'live_safety_scan',
-          'mediaBase64': base64,
-          'mimeType': 'image/jpeg',
-          'channelId': channelId,
-          'streamerId': streamerId ?? session.user.id,
-        },
-      );
+      final data = await _invokeVerifyContent({
+        'action': 'live_safety_scan',
+        'mediaBase64': base64,
+        'mimeType': 'image/jpeg',
+        'channelId': channelId,
+        'streamerId': streamerId ?? session.user.id,
+      }, timeout: const Duration(seconds: 20));
 
-      if (res.data == null) return LiveSafetyResult.safe();
-      return LiveSafetyResult.fromJson(Map<String, dynamic>.from(res.data));
+      return LiveSafetyResult.fromJson(data);
     } catch (e) {
       // Non-fatal: never kill a stream on a network error — log and continue.
       debugPrint('🛡️ scanLiveFrame (non-fatal): $e');
@@ -1376,19 +1389,14 @@ class NecxaAI {
   }) async {
     final session = Supabase.instance.client.auth.currentSession;
     try {
-      final res = await Supabase.instance.client.functions.invoke(
-        'verify-content',
-        headers: _aiHeaders(),
-        body: {
-          'type': type,
-          'mediaBase64': mediaBase64,
-          'mimeType': mimeType,
-          if (textContent != null) 'textContent': textContent,
-          'userId': session?.user.id ?? userId ?? 'flutter_user',
-          if (videoFrames != null) 'videoFrames': videoFrames,
-        },
-      );
-      return Map<String, dynamic>.from(res.data);
+      return await _invokeVerifyContent({
+        'type': type,
+        'mediaBase64': mediaBase64,
+        'mimeType': mimeType,
+        if (textContent != null) 'textContent': textContent,
+        'userId': session?.user.id ?? userId ?? 'flutter_user',
+        if (videoFrames != null) 'videoFrames': videoFrames,
+      }, timeout: const Duration(seconds: 40));
     } catch (e) {
       return {'status': 'error', 'description': e.toString()};
     }

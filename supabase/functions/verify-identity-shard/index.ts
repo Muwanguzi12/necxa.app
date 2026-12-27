@@ -70,11 +70,11 @@ function validPanoramaMetadata(metadata: unknown): boolean {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// NVIDIA Vision NIM helper
+// NVIDIA Vision NIM helper (optional override when a live model is set)
 // ─────────────────────────────────────────────────────────────────────────────
 
 const NVIDIA_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions'
-const NVIDIA_VISION_MODEL = 'meta/llama-3.2-11b-vision-instruct'
+const NVIDIA_VISION_MODEL = Deno.env.get('NVIDIA_VISION_MODEL') || ''
 
 async function callNvidiaVisionBiometric(
   selfieBase64: string,
@@ -106,7 +106,7 @@ async function callNvidiaVisionBiometric(
           model: 'nvidia/Cosmos3-Super-Reasoner',
         }
       : null,
-    NVIDIA_API_KEY
+    NVIDIA_API_KEY && NVIDIA_VISION_MODEL
       ? {
           name: 'nvidia-vision',
           apiKey: NVIDIA_API_KEY,
@@ -116,7 +116,7 @@ async function callNvidiaVisionBiometric(
       : null,
   ].filter((provider): provider is NonNullable<typeof provider> => provider !== null)
   if (providers.length === 0) {
-    throw new Error('Neither NVIDIA_API_KEY nor NEBIUS_API_KEY is configured')
+    throw new Error('Neither NEBIUS_API_KEY nor an active NVIDIA_VISION_MODEL is configured')
   }
 
   // Strip data-URI prefix if present
@@ -471,8 +471,42 @@ Respond in STRICT JSON ONLY (no markdown formatting, no other text):
 
   let rawText = ''
 
-  // 1. Try NVIDIA Vision first
-  if (NVIDIA_API_KEY) {
+  // 1. Try Nebius Cosmos3-Super-Reasoner first
+  if (NEBIUS_API_KEY) {
+    try {
+      const nebiusRes = await fetch('https://api.tokenfactory.nebius.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${NEBIUS_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'nvidia/Cosmos3-Super-Reasoner',
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'image_url', image_url: { url: imageUrl } },
+              { type: 'text', text: promptText }
+            ]
+          }],
+          max_tokens: 256,
+          temperature: 0.1,
+        }),
+      })
+
+      if (nebiusRes.ok) {
+        const data = await nebiusRes.json()
+        rawText = data?.choices?.[0]?.message?.content ?? ''
+      } else {
+        console.warn(`[Nebius Holding] status ${nebiusRes.status}`)
+      }
+    } catch (e: any) {
+      console.warn('[Nebius Holding] error:', e.message)
+    }
+  }
+
+  // 2. Try optional NVIDIA Vision override if Nebius didn't succeed
+  if (!rawText && NVIDIA_API_KEY && NVIDIA_VISION_MODEL) {
     try {
       const nvidiaRes = await fetch(NVIDIA_API_URL, {
         method: 'POST',
@@ -503,40 +537,6 @@ Respond in STRICT JSON ONLY (no markdown formatting, no other text):
       }
     } catch (e: any) {
       console.warn('[NVIDIA Holding] error:', e.message)
-    }
-  }
-
-  // 2. Try Nebius fallback if NVIDIA didn't succeed
-  if (!rawText && NEBIUS_API_KEY) {
-    try {
-      const nebiusRes = await fetch('https://api.tokenfactory.nebius.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${NEBIUS_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'meta-llama/Llama-3.2-11B-Vision-Instruct',
-          messages: [{
-            role: 'user',
-            content: [
-              { type: 'image_url', image_url: { url: imageUrl } },
-              { type: 'text', text: promptText }
-            ]
-          }],
-          max_tokens: 256,
-          temperature: 0.1,
-        }),
-      })
-
-      if (nebiusRes.ok) {
-        const data = await nebiusRes.json()
-        rawText = data?.choices?.[0]?.message?.content ?? ''
-      } else {
-        console.warn(`[Nebius Holding] status ${nebiusRes.status}`)
-      }
-    } catch (e: any) {
-      console.warn('[Nebius Holding] error:', e.message)
     }
   }
 

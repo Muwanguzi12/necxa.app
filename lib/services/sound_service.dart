@@ -18,19 +18,24 @@ class SoundService {
   Timer? _fadeTimer;
   double _currentFadeVolume = 0.0;
   
-  // Available sounds
-  static const String SOUND_GIFT_RECEIVED = 'gift_received.mp3';
-  static const String SOUND_LIKE = 'like.mp3';
-  static const String SOUND_COMMENT = 'comment.mp3';
-  static const String SOUND_NOTIFICATION = 'notification.mp3';
-  static const String SOUND_SUCCESS = 'success.mp3';
-  static const String SOUND_LEVEL_UP = 'level_up.mp3';
-  static const String SOUND_COIN_SYNTHESIS = 'coin_synthesis.mp3';
+  // Available sounds (bundled under assets/sounds/)
+  static const String SOUND_NOTIF_1 = 'sounds/necxa_notif_1.mp3';
+  static const String SOUND_NOTIF_2 = 'sounds/necxa_notif_2.mp3';
+  static const String SOUND_NOTIF_3 = 'sounds/necxa_notif_3.mp3';
+  static const String SOUND_THEME = 'sounds/necxa_theme.mp3';
+
+  static const String SOUND_GIFT_RECEIVED = SOUND_NOTIF_2;
+  static const String SOUND_LIKE = SOUND_NOTIF_3;
+  static const String SOUND_COMMENT = SOUND_NOTIF_1;
+  static const String SOUND_NOTIFICATION = SOUND_NOTIF_1;
+  static const String SOUND_SUCCESS = SOUND_NOTIF_2;
+  static const String SOUND_LEVEL_UP = SOUND_NOTIF_2;
+  static const String SOUND_COIN_SYNTHESIS = SOUND_NOTIF_2;
   
   // Ambient sounds
-  static const String AMBIENT_LOUNGE = 'ambient_lounge.mp3';
-  static const String AMBIENT_CHILL = 'ambient_chill.mp3';
-  static const String AMBIENT_ENERGY = 'ambient_energy.mp3';
+  static const String AMBIENT_LOUNGE = SOUND_THEME;
+  static const String AMBIENT_CHILL = SOUND_THEME;
+  static const String AMBIENT_ENERGY = SOUND_THEME;
   
   void setMuted(bool muted) {
     _isMuted = muted;

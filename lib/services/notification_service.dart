@@ -34,10 +34,12 @@ class NotificationService {
     );
 
     const channel = AndroidNotificationChannel(
-      'necxa_main_channel',
+      'necxa_main_channel_v2',
       'Necxa Notifications',
       description: 'Likes, comments, follows, and account alerts',
       importance: Importance.max,
+      sound: RawResourceAndroidNotificationSound('necxa_notif_1'),
+      playSound: true,
     );
     await flutterLocalNotificationsPlugin
         .resolvePlatformSpecificImplementation<
@@ -81,11 +83,13 @@ class NotificationService {
 
     const notificationDetails = NotificationDetails(
       android: AndroidNotificationDetails(
-        'necxa_main_channel',
+        'necxa_main_channel_v2',
         'Necxa Notifications',
         channelDescription: 'Likes, comments, follows, and account alerts',
         importance: Importance.max,
         priority: Priority.high,
+        sound: RawResourceAndroidNotificationSound('necxa_notif_1'),
+        playSound: true,
       ),
       iOS: DarwinNotificationDetails(presentAlert: true, presentBadge: true),
     );

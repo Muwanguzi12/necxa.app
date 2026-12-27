@@ -93,6 +93,7 @@ flutter:
     - assets/gifts/
     - assets/shaders/
     - assets/fonts/
+    - assets/sounds/
   fonts:
     - family: NotoColorEmoji
       fonts:

@@ -30,6 +30,9 @@ import '../utils/content_sanitizer.dart';
 import '../utils/product_thumbnail.dart';
 import '../utils/community_comments.dart';
 import '../widgets/live_gift_sheet.dart';
+import '../services/discovery_search_service.dart';
+import '../services/filter_catalogue_service.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 String? _extractListingImageUrl(dynamic value) =>
     extractListingImageUrl(value);
@@ -6734,7 +6737,7 @@ class _CommentSheetState extends State<_CommentSheet> {
   }
 }
 
-// ── Community Search Sheet ─────────────────────────────────────────────────
+// ── Community Search Sheet (Unified Discovery) ─────────────────────────────
 class _CommunitySearchSheet extends StatefulWidget {
   final AppState state;
   final int initialTab;
@@ -6744,13 +6747,28 @@ class _CommunitySearchSheet extends StatefulWidget {
   State<_CommunitySearchSheet> createState() => _CommunitySearchSheetState();
 }
 
+enum _DiscoverCategory {
+  all('All'),
+  profiles('Profiles'),
+  vendors('Vendors'),
+  content('Content'),
+  shop('Shop'),
+  hashtags('Hashtags'),
+  sounds('Sounds'),
+  effects('Effects'),
+  lives('Lives');
+
+  final String label;
+  const _DiscoverCategory(this.label);
+}
+
 class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
   final TextEditingController _ctrl = TextEditingController();
-  List<Map<String, dynamic>> _results = [];
+  DiscoverySearchBundle _bundle = const DiscoverySearchBundle();
   bool _loading = false;
   Timer? _searchDebounce;
   int _searchGeneration = 0;
-  late int _searchMode; // 0 = Feed, 1 = Shop
+  late _DiscoverCategory _category;
 
   // Shop filters
   String _tagInput = '';
@@ -6760,7 +6778,9 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
   @override
   void initState() {
     super.initState();
-    _searchMode = widget.initialTab;
+    _category = widget.initialTab == 1
+        ? _DiscoverCategory.shop
+        : _DiscoverCategory.all;
   }
 
   @override
@@ -6773,50 +6793,66 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
   void _scheduleSearch(String query) {
     _searchDebounce?.cancel();
     _searchDebounce = Timer(
-      const Duration(milliseconds: 320),
+      const Duration(milliseconds: 280),
       () => _search(query),
     );
   }
 
   Future<void> _search(String query) async {
     final generation = ++_searchGeneration;
-    if (query.trim().isEmpty && _searchMode == 0) {
-      setState(() => _results = []);
+    final trimmed = query.trim();
+
+    if (trimmed.isEmpty && _category != _DiscoverCategory.lives && _category != _DiscoverCategory.shop) {
+      setState(() {
+        _bundle = const DiscoverySearchBundle();
+        _loading = false;
+      });
       return;
     }
+
     setState(() => _loading = true);
 
     try {
-      if (_searchMode == 0) {
-        // FEED SEARCH
-        final client = Supabase.instance.client;
-        final res = await client
-            .from('community_posts')
-            .select(
-              'id, title, content, media_url, media_type, author_id, profiles!author_id(full_name, avatar_url)',
-            )
-            .or('title.ilike.%$query%,content.ilike.%$query%')
-            .order('created_at', ascending: false)
-            .limit(20);
-        if (!mounted || generation != _searchGeneration) return;
-        setState(() => _results = List<Map<String, dynamic>>.from(res));
-      } else {
-        // SHOP SEARCH
-        final tagsList = _tagInput.trim().isNotEmpty
-            ? _tagInput.split(',').map((e) => e.trim()).toList()
-            : null;
-        final res = await widget.state.social.searchShopListings(
-          query,
-          tags: tagsList,
-          minPrice: _minPrice > 0 ? _minPrice : null,
-          maxPrice: _maxPrice < 1000000 ? _maxPrice : null,
+      final tagsList = _tagInput.trim().isNotEmpty
+          ? _tagInput.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList()
+          : null;
+
+      Future<List<Map<String, dynamic>>> runShopSearch(String q) =>
+          widget.state.social.searchShopListings(
+            q,
+            tags: tagsList,
+            minPrice: _minPrice > 0 ? _minPrice : null,
+            maxPrice: _maxPrice < 1000000 ? _maxPrice : null,
+          );
+
+      if (trimmed.isEmpty && _category == _DiscoverCategory.lives) {
+        final lives = await DiscoverySearchService.searchLives(
+          '',
+          fetchStreams: () => widget.state.live.getActiveStreams(),
         );
         if (!mounted || generation != _searchGeneration) return;
-        setState(() => _results = res);
+        setState(() => _bundle = DiscoverySearchBundle(lives: lives));
+        return;
       }
+
+      if (trimmed.isEmpty && _category == _DiscoverCategory.shop) {
+        final shop = await runShopSearch('');
+        if (!mounted || generation != _searchGeneration) return;
+        setState(() => _bundle = DiscoverySearchBundle(shopListings: shop));
+        return;
+      }
+
+      final nextBundle = await DiscoverySearchService.searchAll(
+        query: trimmed,
+        shopSearch: runShopSearch,
+        fetchLives: () => widget.state.live.getActiveStreams(),
+        excludeUserId: null,
+      );
+      if (!mounted || generation != _searchGeneration) return;
+      setState(() => _bundle = nextBundle);
     } catch (_) {
       if (mounted && generation == _searchGeneration) {
-        setState(() => _results = []);
+        setState(() => _bundle = const DiscoverySearchBundle());
       }
     } finally {
       if (mounted && generation == _searchGeneration) {
@@ -6825,12 +6861,382 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
     }
   }
 
+  void _openProfile(String userId) {
+    if (userId.isEmpty) return;
+    Navigator.pop(context);
+    widget.state.targetProfileId = userId;
+    widget.state.go('public_profile');
+  }
+
+  void _openListing(Map<String, dynamic> listing) {
+    Navigator.pop(context);
+    widget.state.selectedListing = listing;
+    widget.state.showCheckoutOverlay = true;
+    widget.state.notify();
+  }
+
+  Future<void> _openSound(MusicTrack track) async {
+    Navigator.pop(context);
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SoundHubScreen(
+          state: widget.state,
+          track: track,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLive(Map<String, dynamic> stream) async {
+    final channelName = (stream['channel_name'] ?? stream['channel_id'] ?? stream['id'] ?? '').toString();
+    if (channelName.isEmpty) return;
+    final allLives = _bundle.lives;
+    final idx = allLives.indexWhere(
+      (s) => (s['channel_name'] ?? s['channel_id'] ?? s['id'] ?? '').toString() == channelName,
+    );
+    Navigator.pop(context);
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LiveStudioScreen(
+          state: widget.state,
+          channelName: channelName,
+          isHost: false,
+          hostName: (stream['host_name'] ?? stream['username'] ?? 'Creator').toString(),
+          hostId: (stream['host_id'] ?? stream['user_id'] ?? '').toString(),
+          hostAvatar: stream['host_avatar']?.toString(),
+          initialStreams: allLives.isNotEmpty ? List<Map<String, dynamic>>.from(allLives) : null,
+          initialStreamIndex: idx >= 0 ? idx : null,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLink(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    Navigator.pop(context);
+    if (uri.scheme == 'necxa') {
+      final target = uri.host.isNotEmpty ? uri.host : uri.path.replaceAll('/', '');
+      if (target == 'profile' && uri.queryParameters['id'] != null) {
+        widget.state.targetProfileId = uri.queryParameters['id'];
+        widget.state.go('public_profile');
+        return;
+      }
+      if (target == 'shop') {
+        widget.state.go('community');
+        return;
+      }
+    }
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  Widget _sectionHeader(String title, int count) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
+      child: Row(
+        children: [
+          Text(
+            title.toUpperCase(),
+            style: syne(sz: 11, w: FontWeight.w800, c: C.brand, ls: 1.0),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '($count)',
+            style: dm(sz: 11, c: C.dim),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLinkTile(String url) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: C.brand.withOpacity(0.16),
+        child: const Icon(Icons.link_rounded, color: C.brand, size: 20),
+      ),
+      title: Text(
+        'Open Link',
+        style: syne(sz: 13, w: FontWeight.w700, c: C.text),
+      ),
+      subtitle: Text(
+        url,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: dm(sz: 12, c: C.brand),
+      ),
+      trailing: Icon(Icons.open_in_new_rounded, color: C.dim, size: 16),
+      onTap: () => _openLink(url),
+    );
+  }
+
+  Widget _buildProfileTile(Map<String, dynamic> user, {bool vendorBadge = false}) {
+    final name = resolveProfileDisplayName(user);
+    final avatarUrl = user['avatar_url'] as String?;
+    final username = (user['username'] ?? '').toString().trim();
+    final email = (user['email'] ?? '').toString().trim();
+    final isVendor = vendorBadge || user['is_agent'] == true;
+    final subParts = <String>[
+      if (username.isNotEmpty) '@$username',
+      if (isVendor) 'Vendor / Agent',
+      if (username.isEmpty && email.isNotEmpty) email,
+    ];
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: C.brand.withOpacity(0.18),
+        backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty)
+            ? NetworkImage(avatarUrl)
+            : null,
+        child: (avatarUrl == null || avatarUrl.isEmpty)
+            ? Text(
+                name.isNotEmpty ? name[0].toUpperCase() : '?',
+                style: syne(sz: 15, w: FontWeight.bold, c: C.brand),
+              )
+            : null,
+      ),
+      title: Text(name, style: syne(sz: 13, w: FontWeight.w700, c: C.text)),
+      subtitle: Text(
+        subParts.isEmpty ? 'Necxa Profile' : subParts.join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: dm(sz: 12, c: isVendor ? C.gold : C.dim),
+      ),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () => _openProfile((user['id'] ?? '').toString()),
+    );
+  }
+
+  Widget _buildPostTile(Map<String, dynamic> post) {
+    final profile = post['profiles'] as Map<String, dynamic>? ?? {};
+    final avatarUrl = profile['avatar_url'] as String?;
+    final authorName = resolveProfileDisplayName(profile);
+    final title = (post['title'] ?? post['content'] ?? '').toString();
+    final authorId = (post['author_id'] ?? profile['id'] ?? '').toString();
+
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: C.brand.withOpacity(0.2),
+        backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty)
+            ? NetworkImage(avatarUrl)
+            : null,
+        child: (avatarUrl == null || avatarUrl.isEmpty)
+            ? Text(
+                authorName.isNotEmpty ? authorName[0].toUpperCase() : '?',
+                style: syne(sz: 15, w: FontWeight.bold, c: C.brand),
+              )
+            : null,
+      ),
+      title: Text(
+        authorName,
+        style: syne(sz: 13, w: FontWeight.w700, c: C.text),
+      ),
+      subtitle: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: dm(sz: 12, c: C.dim),
+      ),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () {
+        if (authorId.isNotEmpty) {
+          _openProfile(authorId);
+        } else {
+          Navigator.pop(context);
+        }
+      },
+    );
+  }
+
+  Widget _buildShopTile(Map<String, dynamic> post) {
+    final title = (post['title'] ?? 'Listing').toString();
+    final price = post['price_ugx'] ?? post['price'] ?? 0;
+    final mediaUrl = _primaryListingImageUrl(post);
+    final category = (post['category'] ?? '').toString().trim();
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: Container(
+        width: 42,
+        height: 42,
+        decoration: BoxDecoration(
+          color: C.card2,
+          borderRadius: BorderRadius.circular(10),
+          image: mediaUrl != null
+              ? DecorationImage(
+                  image: NetworkImage(mediaUrl),
+                  fit: BoxFit.cover,
+                )
+              : null,
+        ),
+        child: mediaUrl == null
+            ? Icon(Icons.shopping_bag_outlined, color: C.dim, size: 20)
+            : null,
+      ),
+      title: Text(
+        title,
+        style: syne(sz: 13, w: FontWeight.w700, c: C.text),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        'UGX $price${category.isNotEmpty ? ' · $category' : ''}',
+        style: dm(sz: 12, w: FontWeight.bold, c: const Color(0xFF00E5FF)),
+      ),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () => _openListing(post),
+    );
+  }
+
+  Widget _buildHashtagTile(Map<String, dynamic> tagItem) {
+    final tag = (tagItem['tag'] ?? '').toString();
+    final count = tagItem['count'] ?? 0;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: C.brand.withOpacity(0.14),
+        child: const Icon(Icons.tag_rounded, color: C.brand, size: 20),
+      ),
+      title: Text('#$tag', style: syne(sz: 13, w: FontWeight.w700, c: C.text)),
+      subtitle: Text('$count matching posts', style: dm(sz: 12, c: C.dim)),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () {
+        _ctrl.text = '#$tag';
+        setState(() => _category = _DiscoverCategory.content);
+        _search('#$tag');
+      },
+    );
+  }
+
+  Widget _buildSoundTile(MusicTrack track) {
+    final art = track.albumArtUrl;
+    final genre = (track.genre ?? '').trim();
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: Colors.purpleAccent.withOpacity(0.18),
+        backgroundImage: (art != null && art.isNotEmpty)
+            ? NetworkImage(art)
+            : null,
+        child: (art == null || art.isEmpty)
+            ? const Icon(Icons.music_note_rounded, color: Colors.purpleAccent, size: 20)
+            : null,
+      ),
+      title: Text(track.title, style: syne(sz: 13, w: FontWeight.w700, c: C.text), maxLines: 1),
+      subtitle: Text(
+        '${track.artistName}${genre.isNotEmpty ? ' · $genre' : ''}',
+        style: dm(sz: 12, c: C.dim),
+        maxLines: 1,
+      ),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () => _openSound(track),
+    );
+  }
+
+  Widget _buildEffectTile(NecxaFilterMeta effect) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: Colors.amberAccent.withOpacity(0.16),
+        child: const Icon(Icons.auto_awesome_rounded, color: Colors.amberAccent, size: 20),
+      ),
+      title: Text(effect.displayName, style: syne(sz: 13, w: FontWeight.w700, c: C.text)),
+      subtitle: Text(
+        '${effect.category} filter${(effect.description ?? '').isNotEmpty ? ' · ${effect.description}' : ''}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: dm(sz: 12, c: C.dim),
+      ),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () {
+        Navigator.pop(context);
+        widget.state.go('upload');
+      },
+    );
+  }
+
+  Widget _buildLiveTile(Map<String, dynamic> stream) {
+    final title = (stream['title'] ?? 'Live Stream').toString();
+    final host = (stream['host_name'] ?? stream['username'] ?? 'Creator').toString();
+    final viewers = stream['viewer_count'] ?? stream['viewers'] ?? 0;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: C.red.withOpacity(0.18),
+        child: const Icon(Icons.live_tv_rounded, color: C.red, size: 20),
+      ),
+      title: Text(title, style: syne(sz: 13, w: FontWeight.w700, c: C.text), maxLines: 1),
+      subtitle: Text('LIVE · $host · $viewers watching', style: dm(sz: 12, c: C.red)),
+      trailing: Icon(Icons.arrow_forward_ios, color: C.dim, size: 13),
+      onTap: () => _openLive(stream),
+    );
+  }
+
+  List<Widget> _buildVisibleItems() {
+    final items = <Widget>[];
+
+    bool show(_DiscoverCategory c) =>
+        _category == _DiscoverCategory.all || _category == c;
+
+    if (_bundle.detectedLink != null && _category == _DiscoverCategory.all) {
+      items.add(_sectionHeader('Link', 1));
+      items.add(_buildLinkTile(_bundle.detectedLink!));
+    }
+    if (show(_DiscoverCategory.lives) && _bundle.lives.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Live Streams', _bundle.lives.length));
+      items.addAll(_bundle.lives.map(_buildLiveTile));
+    }
+    if (show(_DiscoverCategory.profiles) && _bundle.profiles.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Profiles', _bundle.profiles.length));
+      items.addAll(_bundle.profiles.map(_buildProfileTile));
+    }
+    if (show(_DiscoverCategory.vendors) && _bundle.vendors.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Vendors', _bundle.vendors.length));
+      items.addAll(_bundle.vendors.map((v) => _buildProfileTile(v, vendorBadge: true)));
+    }
+    if (show(_DiscoverCategory.shop) && _bundle.shopListings.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Shop & Commodities', _bundle.shopListings.length));
+      items.addAll(_bundle.shopListings.map(_buildShopTile));
+    }
+    if (show(_DiscoverCategory.content) && _bundle.posts.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Content', _bundle.posts.length));
+      items.addAll(_bundle.posts.map(_buildPostTile));
+    }
+    if (show(_DiscoverCategory.hashtags) && _bundle.hashtags.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Hashtags', _bundle.hashtags.length));
+      items.addAll(_bundle.hashtags.map(_buildHashtagTile));
+    }
+    if (show(_DiscoverCategory.sounds) && _bundle.sounds.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Sounds', _bundle.sounds.length));
+      items.addAll(_bundle.sounds.map(_buildSoundTile));
+    }
+    if (show(_DiscoverCategory.effects) && _bundle.effects.isNotEmpty) {
+      if (_category == _DiscoverCategory.all) items.add(_sectionHeader('Effects & Filters', _bundle.effects.length));
+      items.addAll(_bundle.effects.map(_buildEffectTile));
+    }
+
+    return items;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final visibleItems = _buildVisibleItems();
     return DraggableScrollableSheet(
-      initialChildSize: 0.85,
+      initialChildSize: 0.88,
       minChildSize: 0.5,
-      maxChildSize: 0.95,
+      maxChildSize: 0.96,
       builder: (_, scrollController) => ClipRRect(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         child: BackdropFilter(
@@ -6839,7 +7245,6 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
             color: const Color(0xFF0D121B).withOpacity(0.97),
             child: Column(
               children: [
-                // Handle bar
                 const SizedBox(height: 12),
                 Container(
                   width: 40,
@@ -6849,9 +7254,7 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
-                const SizedBox(height: 16),
-
-                // Header
+                const SizedBox(height: 14),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: Text(
@@ -6859,7 +7262,7 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                     style: syne(sz: 20, w: FontWeight.w900, c: C.text),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
 
                 // Search Field
                 Padding(
@@ -6877,52 +7280,94 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                       onSubmitted: _search,
                       style: dm(sz: 15, c: C.text),
                       decoration: InputDecoration(
-                        hintText: _searchMode == 0
-                            ? 'Search posts, users…'
-                            : 'Search shop listings…',
-                        hintStyle: dm(sz: 14, c: C.dim),
+                        hintText: 'Profiles, vendors, #tags, sounds, effects, lives, links…',
+                        hintStyle: dm(sz: 13, c: C.dim),
                         prefixIcon: Icon(
                           Icons.search_rounded,
                           color: C.dim,
                           size: 18,
                         ),
                         suffixIcon: _loading
-                            ? Padding(
+                            ? const Padding(
                                 padding: EdgeInsets.all(14),
                                 child: SizedBox(
                                   width: 16,
                                   height: 16,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: C.dim,
+                                    color: C.brand,
                                   ),
                                 ),
                               )
-                            : null,
+                            : (_ctrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: Icon(Icons.close, color: C.dim, size: 16),
+                                    onPressed: () {
+                                      _ctrl.clear();
+                                      _search('');
+                                    },
+                                  )
+                                : null),
                         border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          vertical: 16,
-                        ),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 16),
                       ),
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+
+                // Category Chips
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _DiscoverCategory.values.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (_, i) {
+                      final cat = _DiscoverCategory.values[i];
+                      final selected = cat == _category;
+                      return ChoiceChip(
+                        label: Text(
+                          cat.label,
+                          style: dm(
+                            sz: 12,
+                            w: selected ? FontWeight.bold : FontWeight.w500,
+                            c: selected ? Colors.black : C.sub,
+                          ),
+                        ),
+                        selected: selected,
+                        selectedColor: C.brand,
+                        backgroundColor: C.text.withOpacity(0.06),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        side: BorderSide(
+                          color: selected ? C.brand : C.border,
+                        ),
+                        onSelected: (_) {
+                          setState(() => _category = cat);
+                          if (cat == _DiscoverCategory.lives ||
+                              cat == _DiscoverCategory.shop ||
+                              _ctrl.text.trim().isNotEmpty) {
+                            _search(_ctrl.text);
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
 
                 // SHOP FILTERS (Only in Shop mode)
-                if (_searchMode == 1) ...[
-                  const SizedBox(height: 12),
+                if (_category == _DiscoverCategory.shop) ...[
+                  const SizedBox(height: 10),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Tags (comma separated)',
-                          style: dm(sz: 12, w: FontWeight.bold, c: C.sub),
-                        ),
-                        const SizedBox(height: 4),
                         Container(
-                          height: 40,
+                          height: 38,
                           decoration: BoxDecoration(
                             color: C.text.withOpacity(0.05),
                             borderRadius: BorderRadius.circular(8),
@@ -6934,8 +7379,8 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                             },
                             style: dm(sz: 13, c: C.text),
                             decoration: InputDecoration(
-                              hintText: 'e.g. fashion, electronics',
-                              hintStyle: dm(sz: 13, c: C.dim),
+                              hintText: 'Filter by tags (e.g. fashion, electronics)',
+                              hintStyle: dm(sz: 12, c: C.dim),
                               contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                                 vertical: 10,
@@ -6944,10 +7389,10 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 8),
                         Text(
                           'Price Range (UGX): ${_minPrice.toInt()} - ${_maxPrice >= 1000000 ? '1M+' : _maxPrice.toInt()}',
-                          style: dm(sz: 12, w: FontWeight.bold, c: C.sub),
+                          style: dm(sz: 11, w: FontWeight.bold, c: C.sub),
                         ),
                         RangeSlider(
                           values: RangeValues(_minPrice, _maxPrice),
@@ -6968,11 +7413,11 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
 
                 // Results
                 Expanded(
-                  child: _results.isEmpty
+                  child: visibleItems.isEmpty
                       ? Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -6980,147 +7425,27 @@ class _CommunitySearchSheetState extends State<_CommunitySearchSheet> {
                               Icon(
                                 Icons.explore_outlined,
                                 color: C.dim,
-                                size: 52,
+                                size: 48,
                               ),
                               const SizedBox(height: 12),
                               Text(
-                                _ctrl.text.isEmpty
-                                    ? 'Start typing to discover'
-                                    : 'No results found',
+                                _ctrl.text.trim().isEmpty
+                                    ? 'Search profiles, vendors, shop, #hashtags, sounds, effects, lives, or paste a link'
+                                    : 'No matching ${_category.label.toLowerCase()} found',
+                                textAlign: TextAlign.center,
                                 style: dm(sz: 13, c: C.dim),
                               ),
                             ],
                           ),
                         )
-                      : ListView.separated(
+                      : ListView.builder(
                           controller: scrollController,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 16,
                             vertical: 4,
                           ),
-                          itemCount: _results.length,
-                          separatorBuilder: (_, __) =>
-                              Divider(color: C.text.withOpacity(0.06)),
-                          itemBuilder: (_, i) {
-                            final post = _results[i];
-                            final isShop = _searchMode == 1;
-
-                            // Shop Listing Mapping
-                            if (isShop) {
-                              final title = post['title'] ?? 'Listing';
-                              final price =
-                                  post['price_ugx'] ?? post['price'] ?? 0;
-                              final mediaUrl =
-                                  post['thumbnail_url'] ?? post['media_url'];
-                              return ListTile(
-                                leading: Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: C.dim,
-                                    borderRadius: BorderRadius.circular(8),
-                                    image: mediaUrl != null
-                                        ? DecorationImage(
-                                            image: NetworkImage(mediaUrl),
-                                            fit: BoxFit.cover,
-                                          )
-                                        : null,
-                                  ),
-                                  child: mediaUrl == null
-                                      ? Icon(Icons.shopping_bag, color: C.dim)
-                                      : null,
-                                ),
-                                title: Text(
-                                  title,
-                                  style: syne(
-                                    sz: 13,
-                                    w: FontWeight.w700,
-                                    c: C.text,
-                                  ),
-                                  maxLines: 1,
-                                ),
-                                subtitle: Text(
-                                  'UGX $price',
-                                  style: dm(
-                                    sz: 12,
-                                    w: FontWeight.bold,
-                                    c: const Color(0xFF00E5FF),
-                                  ),
-                                ),
-                                trailing: Icon(
-                                  Icons.arrow_forward_ios,
-                                  color: C.dim,
-                                  size: 14,
-                                ),
-                                onTap: () {
-                                  Navigator.pop(context);
-                                  widget.state.selectedListing = post;
-                                  widget.state.showCheckoutOverlay = true;
-                                  widget.state.notify();
-                                },
-                              );
-                            }
-
-                            // Community Post Mapping
-                            final profile =
-                                post['profiles'] as Map<String, dynamic>? ?? {};
-                            final avatarUrl = profile['avatar_url'] as String?;
-                            final authorName =
-                                profile['full_name'] as String? ?? 'Unknown';
-                            final title =
-                                post['title'] as String? ??
-                                post['content'] as String? ??
-                                '';
-
-                            return ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: 4,
-                                horizontal: 4,
-                              ),
-                              leading: CircleAvatar(
-                                radius: 22,
-                                backgroundColor: C.brand.withOpacity(0.2),
-                                backgroundImage: avatarUrl != null
-                                    ? NetworkImage(avatarUrl)
-                                    : null,
-                                child: avatarUrl == null
-                                    ? Text(
-                                        authorName.isNotEmpty
-                                            ? authorName[0].toUpperCase()
-                                            : '',
-                                        style: syne(
-                                          sz: 16,
-                                          w: FontWeight.bold,
-                                          c: C.brand,
-                                        ),
-                                      )
-                                    : null,
-                              ),
-                              title: Text(
-                                authorName,
-                                style: syne(
-                                  sz: 13,
-                                  w: FontWeight.w700,
-                                  c: C.text,
-                                ),
-                              ),
-                              subtitle: Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: dm(sz: 12, c: C.dim),
-                              ),
-                              trailing: Icon(
-                                Icons.arrow_forward_ios,
-                                color: C.dim,
-                                size: 14,
-                              ),
-                              onTap: () {
-                                Navigator.pop(context); // Close sheet
-                                // Navigate to post / post author profile
-                              },
-                            );
-                          },
+                          itemCount: visibleItems.length,
+                          itemBuilder: (_, i) => visibleItems[i],
                         ),
                 ),
               ],

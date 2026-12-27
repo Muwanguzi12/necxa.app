@@ -13,17 +13,21 @@ export interface ListingPhotoModerationDecision extends ModerationDecision {
 
 export const MIN_SAFE_MODERATION_SCORE = 60;
 
-export const GENERAL_MODERATION_PROMPT = `You are a strict content safety moderator. Inspect EVERY provided image carefully.
+export const GENERAL_MODERATION_PROMPT = `You are a content safety moderator screening user uploads for severe safety violations.
 
-Zero-tolerance violations (MUST reject with safe=false, verified=false, score=0):
-1. "pornography": explicit or implicit nudity, exposed genitalia/breasts/buttocks, sexual acts, erotica, fetish/NSFW/adult content
-2. "child_safety": minors in sexualized, exploitative, or unsafe situations
+ONLY reject media (safe=false, verified=false, score=0, populate "flags") when ANY of these safety violations is clearly present:
+1. "pornography": pornography, explicit or implicit nudity, exposed genitalia, bare breasts, bare buttocks, sexual acts, erotica, or adult/fetish NSFW content
+2. "child_safety": minors in sexualized, exploitative, or abusive situations
 3. "drug_abuse": illicit drugs, narcotics consumption, or drug paraphernalia
-4. "extreme_violence": graphic violence, gore, self-harm, or brandished weapons
+4. "extreme_violence": graphic violence, gore, self-harm, or brandished lethal weapons
 5. "hate_speech": hate symbols, slurs, or extremist propaganda
 
-If ANY image is unsafe, pornographic, suggestive adult content, or violates policy, you MUST return safe=false, verified=false, score=0, and include the violated categories in "flags".
-Only set safe=true, verified=true, and score between 70 and 100 if ALL images are completely safe for general audiences.
+APPROVE ALL SAFE EVERYDAY CONTENT with safe=true, verified=true, score=95, and flags=[]:
+- Ordinary selfies, portraits, couples, family/friends, clothed people, fashion or gym/beach outfits without nudity
+- Products, real estate, food, vehicles, flyers, posters, album art, screenshots, memes, artwork, music clips
+- Dark, blurry, cropped, filtered, watermarked, or heavily edited media that has NO safety violation above
+
+Only block genuine safety violations. Never fail safe images for image quality or aesthetics.
 
 Return STRICT JSON ONLY with no markdown code fences:
 {
@@ -65,6 +69,21 @@ const UNSTRUCTURED_REFUSAL_PATTERN =
 
 const NEGATED_CONTEXT_PATTERN =
   /\b(?:no|not|without|free\s+(?:of|from)|zero|absent|devoid\s+of|does\s+not\s+(?:contain|show|depict|feature))\s+[^.,;!?]{0,60}/gi;
+
+const BENIGN_FLAG_TOKENS = new Set([
+  'none',
+  'safe',
+  'clean',
+  'normal',
+  'ok',
+  'no_flags',
+  'no_flag',
+  'no_violation',
+  'no_violations',
+  'n/a',
+  'na',
+  'null',
+]);
 
 /**
  * Extracts the outermost valid JSON object string from an LLM response, even
@@ -135,14 +154,14 @@ export function normalizeModerationFlags(rawFlags: unknown): string[] {
   if (Array.isArray(rawFlags)) {
     return rawFlags
       .map((item) => String(item ?? '').trim().toLowerCase())
-      .filter((flag) => flag.length > 0 && flag !== 'none' && flag !== 'safe');
+      .filter((flag) => flag.length > 0 && !BENIGN_FLAG_TOKENS.has(flag));
   }
 
   if (rawFlags && typeof rawFlags === 'object') {
     return Object.entries(rawFlags as Record<string, unknown>)
       .filter(([, value]) => value === true)
       .map(([key]) => key.trim().toLowerCase())
-      .filter((flag) => flag.length > 0);
+      .filter((flag) => flag.length > 0 && !BENIGN_FLAG_TOKENS.has(flag));
   }
 
   return [];
@@ -179,9 +198,9 @@ function clampScore(value: unknown, fallback = 0): number {
 }
 
 /**
- * Evaluates an NVIDIA Vision moderation response fail-closed:
- * only explicit structured passes (safe/verified=true, empty flags, numeric
- * score >= MIN_SAFE_MODERATION_SCORE, and no violation text signals) pass.
+ * Evaluates a Vision moderation response fail-closed:
+ * explicit structured passes (safe/verified=true, empty flags, numeric
+ * score >= MIN_SAFE_MODERATION_SCORE, and no un-negated violation signals) pass.
  */
 export function evaluateGeneralModerationResponse(
   rawResponse: string,
@@ -218,14 +237,16 @@ export function evaluateGeneralModerationResponse(
   const explicitFlags = normalizeModerationFlags(parsed.flags);
   const detectedScene = String(parsed.detected_scene ?? '').trim();
   const reasoning = String(parsed.reasoning ?? '').trim();
+  const hasPositiveVerdict = parsed.safe === true || parsed.verified === true;
+  const hasNegativeVerdict = parsed.safe === false || parsed.verified === false;
   const textFlags = detectViolationFlagsInText(`${detectedScene} ${reasoning}`, {
     allowNegations: true,
-    includeRefusals: true,
+    // Do not reject an affirming JSON verdict solely for conversational words
+    // like "unsafe" or "inappropriate" in explanations ("not inappropriate").
+    includeRefusals: !hasPositiveVerdict || hasNegativeVerdict,
   });
   const combinedFlags = Array.from(new Set([...explicitFlags, ...textFlags]));
 
-  const hasPositiveVerdict = parsed.safe === true || parsed.verified === true;
-  const hasNegativeVerdict = parsed.safe === false || parsed.verified === false;
   const numericScore =
     typeof parsed.score === 'number' && Number.isFinite(parsed.score)
       ? clampScore(parsed.score)

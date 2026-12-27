@@ -42,36 +42,93 @@ Return ONLY valid JSON with no markdown:
   "confidence": number (0.0 to 1.0)
 }`
 
-// ─── NVIDIA Vision NIM Configuration ──────────────────────────────────────────
+// ─── Nebius Cosmos3 + NVIDIA Vision NIM Configuration ─────────────────────────
+const NEBIUS_INVOKE_URL = Deno.env.get("NEBIUS_INVOKE_URL") || "https://api.tokenfactory.nebius.com/v1/chat/completions"
+const NEBIUS_API_KEY = Deno.env.get("NEBIUS_API_KEY") || ""
+const NEBIUS_VISION_MODEL = Deno.env.get("NEBIUS_VISION_MODEL") || "nvidia/Cosmos3-Super-Reasoner"
+
 const NVIDIA_INVOKE_URL = Deno.env.get("NVIDIA_INVOKE_URL") || "https://integrate.api.nvidia.com/v1/chat/completions"
 const NVIDIA_API_KEY = Deno.env.get("NVIDIA_API_KEY") || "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"
-const NVIDIA_VISION_MODEL = Deno.env.get("NVIDIA_VISION_MODEL") || "meta/llama-3.2-11b-vision-instruct"
+const NVIDIA_VISION_MODEL = Deno.env.get("NVIDIA_VISION_MODEL") || ""
 
-async function callNvidiaVision(messages: any[], maxTokens = 1024, temperature = 0.2) {
-  const res = await fetch(NVIDIA_INVOKE_URL, {
+async function invokeChatVisionEndpoint(
+  url: string,
+  apiKey: string,
+  model: string,
+  messages: any[],
+  maxTokens: number,
+  temperature: number,
+) {
+  const res = await fetch(url, {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${NVIDIA_API_KEY}`,
+      'Authorization': `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     },
     body: JSON.stringify({
-      model: NVIDIA_VISION_MODEL,
+      model,
       messages,
       max_tokens: maxTokens,
       temperature,
       top_p: 0.95,
       stream: false,
-    })
+    }),
   })
 
   if (!res.ok) {
     const errText = await res.text()
-    throw new Error(`NVIDIA Vision API returned ${res.status}: ${errText}`)
+    throw new Error(`${model} returned ${res.status}: ${errText}`)
   }
 
   const data = await res.json()
-  return data.choices?.[0]?.message?.content || ""
+  const content = data.choices?.[0]?.message?.content || ""
+  if (!content.trim()) {
+    throw new Error(`${model} returned empty content`)
+  }
+  return content
+}
+
+async function callNvidiaVision(messages: any[], maxTokens = 1024, temperature = 0.2) {
+  const errors: string[] = []
+
+  if (NEBIUS_API_KEY) {
+    try {
+      return await invokeChatVisionEndpoint(
+        NEBIUS_INVOKE_URL,
+        NEBIUS_API_KEY,
+        NEBIUS_VISION_MODEL,
+        messages,
+        maxTokens,
+        temperature,
+      )
+    } catch (err: any) {
+      console.warn(`[verify-content] Nebius Cosmos vision failed: ${err?.message || err}`)
+      errors.push(String(err?.message || err))
+    }
+  }
+
+  if (NVIDIA_API_KEY && NVIDIA_VISION_MODEL) {
+    try {
+      return await invokeChatVisionEndpoint(
+        NVIDIA_INVOKE_URL,
+        NVIDIA_API_KEY,
+        NVIDIA_VISION_MODEL,
+        messages,
+        maxTokens,
+        temperature,
+      )
+    } catch (err: any) {
+      console.warn(`[verify-content] NVIDIA vision failed: ${err?.message || err}`)
+      errors.push(String(err?.message || err))
+    }
+  }
+
+  throw new Error(
+    errors.length > 0
+      ? `Vision providers unavailable: ${errors.join(' | ')}`
+      : 'No vision provider configured for verify-content',
+  )
 }
 
 serve(async (req) => {

@@ -103,3 +103,20 @@ test('evaluateListingPhotoResponse blocks unparseable or adult listing photos', 
   assert.equal(validHouse.category_match, true);
   assert.equal(validHouse.score, 91);
 });
+
+test('evaluateGeneralModerationResponse allows safe media with sentinel flags and non-violating explanatory wording', () => {
+  const safeWithWords = evaluateGeneralModerationResponse(
+    JSON.stringify({
+      safe: true,
+      verified: true,
+      score: 95,
+      flags: ['none', 'clean'],
+      detected_scene: 'Clothed portrait in dim lighting',
+      reasoning: 'Safe everyday upload; contains nothing unsafe or inappropriate.',
+    }),
+  );
+  assert.equal(safeWithWords.verified, true);
+  assert.equal(safeWithWords.safe, true);
+  assert.deepEqual(safeWithWords.flags, []);
+  assert.equal(safeWithWords.score, 95);
+});

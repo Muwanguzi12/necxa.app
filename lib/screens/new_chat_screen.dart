@@ -13,6 +13,7 @@ import '../app_state.dart';
 import '../models/chat_models.dart';
 import '../utils/error_handler.dart';
 import '../widgets/live_gift_sheet.dart';
+import '../services/discovery_search_service.dart';
 
 class NewChatScreen extends StatefulWidget {
   final AppState state;
@@ -28,9 +29,9 @@ class _NewChatScreenState extends State<NewChatScreen>
   final TextEditingController _emailCtrl = TextEditingController();
   SupabaseClient get _supabase => Supabase.instance.client;
 
-  // Email search state
+  // Email / public name / vendor search state
   bool _emailSearching = false;
-  Map<String, dynamic>? _foundUser;
+  List<Map<String, dynamic>> _foundUsers = [];
   String? _emailError;
 
   // Phone contacts state
@@ -59,43 +60,40 @@ class _NewChatScreenState extends State<NewChatScreen>
     super.dispose();
   }
 
-  // -- EMAIL SEARCH ---------------------------------------------
+  // -- FIND BY EMAIL OR PUBLIC NAME -----------------------------
   Future<void> _searchByEmail() async {
-    final email = _emailCtrl.text.trim().toLowerCase();
-    if (email.isEmpty || !email.contains('@')) {
-      setState(() => _emailError = 'Enter a valid email address');
+    final query = _emailCtrl.text.trim();
+    if (query.isEmpty) {
+      setState(() => _emailError = 'Enter an email, public name, or vendor name');
       return;
     }
     setState(() {
       _emailSearching = true;
-      _foundUser = null;
+      _foundUsers = [];
       _emailError = null;
     });
 
     try {
-      final res = await _supabase
-          .from('profiles')
-          .select('id, full_name, avatar_url, email, is_agent, trust_score')
-          .ilike('email', email)
-          .maybeSingle();
+      final matches = await DiscoverySearchService.searchProfiles(
+        query,
+        excludeUserId: widget.state.user?.id,
+        limit: 20,
+      );
 
-      if (res == null) {
+      if (!mounted) return;
+      if (matches.isEmpty) {
         setState(() {
-          _emailError = 'No Necxa user found with that email';
-          _emailSearching = false;
-        });
-      } else if (res['id'] == widget.state.user?.id) {
-        setState(() {
-          _emailError = 'That\'s your own account ??';
+          _emailError = 'No Necxa user or vendor found matching "$query"';
           _emailSearching = false;
         });
       } else {
         setState(() {
-          _foundUser = res;
+          _foundUsers = matches;
           _emailSearching = false;
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _emailError = 'Search failed: ${getUserFriendlyError(e)}';
         _emailSearching = false;
@@ -310,7 +308,7 @@ class _NewChatScreenState extends State<NewChatScreen>
           labelStyle: syne(sz: 12, w: FontWeight.w700, c: C.brand),
           tabs: const [
             Tab(icon: Icon(Icons.all_inbox), text: 'Inbox'),
-            Tab(icon: Icon(Icons.email_outlined), text: 'Email'),
+            Tab(icon: Icon(Icons.person_search_outlined), text: 'Find'),
             Tab(icon: Icon(Icons.contacts_outlined), text: 'Contacts'),
             Tab(icon: Icon(Icons.star_outline), text: 'Saved'),
           ],
@@ -515,17 +513,17 @@ class _NewChatScreenState extends State<NewChatScreen>
     );
   }
 
-  // -- TAB 2: EMAIL SEARCH ---------------------------------------
+  // -- TAB 2: FIND BY EMAIL OR NAME ------------------------------
   Widget _buildEmailTab() {
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Find by Email', style: syne(sz: 20, w: FontWeight.w900)),
+          Text('Find by Email or Name', style: syne(sz: 20, w: FontWeight.w900)),
           const SizedBox(height: 6),
           Text(
-            'Enter a Necxa user\'s email address',
+            'Search by email, public profile name, @username, or vendor name',
             style: dm(sz: 13, c: C.dim),
           ),
           const SizedBox(height: 24),
@@ -536,10 +534,10 @@ class _NewChatScreenState extends State<NewChatScreen>
               Expanded(
                 child: TextField(
                   controller: _emailCtrl,
-                  keyboardType: TextInputType.emailAddress,
+                  keyboardType: TextInputType.text,
                   style: dm(),
                   decoration: InputDecoration(
-                    hintText: 'user@example.com',
+                    hintText: 'Name, @username, vendor, or email',
                     hintStyle: dm(c: C.dim),
                     filled: true,
                     fillColor: C.card,
@@ -580,10 +578,17 @@ class _NewChatScreenState extends State<NewChatScreen>
             ],
           ),
 
-          const SizedBox(height: 32),
+          const SizedBox(height: 24),
 
-          // Result
-          if (_foundUser != null) _userResultCard(_foundUser!),
+          // Results
+          if (_foundUsers.isNotEmpty)
+            Expanded(
+              child: ListView.separated(
+                itemCount: _foundUsers.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
+                itemBuilder: (_, i) => _userResultCard(_foundUsers[i]),
+              ),
+            ),
         ],
       ),
     );
@@ -872,51 +877,66 @@ class _NewChatScreenState extends State<NewChatScreen>
   // -- SHARED WIDGETS --------------------------------------------
 
   Widget _userResultCard(Map<String, dynamic> user) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: C.card,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: C.brand.withOpacity(.2)),
-        boxShadow: [BoxShadow(color: C.brand.withOpacity(.06), blurRadius: 20)],
-      ),
-      child: Row(
-        children: [
-          _avatar(user['avatar_url'], user['full_name'] ?? user['display_name'] ?? user['username'] ?? '?', 52),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  user['full_name'] ?? user['display_name'] ?? user['username'] ?? 'Necxa User',
-                  style: syne(sz: 16, w: FontWeight.w800),
-                ),
-                const SizedBox(height: 2),
-                Text(user['email'] ?? '', style: dm(sz: 12, c: C.dim)),
-                if (user['is_agent'] == true) ...[
-                  const SizedBox(height: 4),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: C.gold.withOpacity(.1),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: C.gold.withOpacity(.3)),
-                    ),
-                    child: Text(
-                      'Verified Agent',
-                      style: dm(sz: 10, c: C.gold, w: FontWeight.w600),
-                    ),
+    final displayName = resolveProfileDisplayName(user);
+    final username = (user['username'] ?? '').toString().trim();
+    final email = (user['email'] ?? '').toString().trim();
+    final subtitle = username.isNotEmpty
+        ? '@$username${email.isNotEmpty ? ' · $email' : ''}'
+        : email;
+    return GestureDetector(
+      onTap: () {
+        final id = (user['id'] ?? '').toString();
+        if (id.isNotEmpty) {
+          widget.state.targetProfileId = id;
+          widget.state.go('public_profile');
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: C.card,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: C.brand.withOpacity(.2)),
+          boxShadow: [BoxShadow(color: C.brand.withOpacity(.06), blurRadius: 20)],
+        ),
+        child: Row(
+          children: [
+            _avatar(user['avatar_url'], displayName, 52),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    displayName,
+                    style: syne(sz: 16, w: FontWeight.w800),
                   ),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: dm(sz: 12, c: C.dim)),
+                  if (user['is_agent'] == true) ...[
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: C.gold.withOpacity(.1),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: C.gold.withOpacity(.3)),
+                      ),
+                      child: Text(
+                        'Verified Agent',
+                        style: dm(sz: 10, c: C.gold, w: FontWeight.w600),
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          _chatBtn(user),
-        ],
+            _chatBtn(user),
+          ],
+        ),
       ),
     );
   }

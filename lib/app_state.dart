@@ -339,11 +339,14 @@ class AppState extends ChangeNotifier {
 
   // ── Audio Settings ──
   bool soundEnabled = true;
+  String notificationTone = 'necxa_notif_1';
 
   Future<void> loadAudioSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       soundEnabled = prefs.getBool('soundEnabled') ?? true;
+      notificationTone = prefs.getString('notificationTone') ?? 'necxa_notif_1';
+      AudioService().selectedToneId = notificationTone;
       notifyListeners();
     } catch (_) {}
   }
@@ -354,6 +357,16 @@ class AppState extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('soundEnabled', enabled);
+    } catch (_) {}
+  }
+
+  Future<void> setNotificationTone(String toneId) async {
+    notificationTone = toneId;
+    AudioService().selectedToneId = toneId;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('notificationTone', toneId);
     } catch (_) {}
   }
 
