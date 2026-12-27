@@ -2243,16 +2243,35 @@ class AppState extends ChangeNotifier {
         return;
       }
 
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.best,
-        timeLimit: const Duration(seconds: 15),
-      );
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 10),
+        );
+      } catch (highErr) {
+        debugPrint('GPS high-accuracy timeout/error, trying medium: $highErr');
+        try {
+          pos = await Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.medium,
+            timeLimit: const Duration(seconds: 8),
+          );
+        } catch (medErr) {
+          debugPrint('GPS medium-accuracy error, trying last known: $medErr');
+          pos = await Geolocator.getLastKnownPosition();
+          if (pos == null) rethrow;
+        }
+      }
+
       currentGps = pos;
       gpsDone = true;
       notifyListeners();
     } catch (e) {
       debugPrint('GPS Error: $e');
-      gpsError = 'GPS Error: $e';
+      final msg = e.toString().toLowerCase();
+      gpsError = msg.contains('timeout')
+          ? 'Could not lock a GPS signal. Please turn on High Accuracy location, step near a window or outdoors, and tap Use Location Pin again.'
+          : 'GPS Error: $e';
       notifyListeners();
     }
   }

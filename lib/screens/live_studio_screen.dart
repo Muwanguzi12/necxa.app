@@ -3689,6 +3689,121 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
             ],
           ] else ...[
             // Content of Tab 1: Beauty Retouch & Face Shaping
+            Builder(
+              builder: (_) {
+                final isStudioActive =
+                    _activeCatalogueFilter?.isStudioPortrait == true &&
+                    _beautySmoothing >= 0.5 &&
+                    _skinSmoothingMode == 2;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: GestureDetector(
+                    onTap: () {
+                      HapticFeedback.mediumImpact();
+                      update(() {
+                        if (isStudioActive) {
+                          _activeCatalogueFilter = null;
+                          _catalogueFilterIntensity = 1.0;
+                          _beautySmoothing = 0.0;
+                          _skinSmoothingMode = 0;
+                          _beautyWhitening = 0.0;
+                        } else {
+                          _activeCatalogueFilter =
+                              NecxaFilterMeta.studioPortrait;
+                          _catalogueFilterIntensity = 0.85;
+                          _beautySmoothing = 0.65;
+                          _skinSmoothingMode = 2; // Matte studio shine control
+                          _beautyWhitening = 0.16;
+                          _skinBrighteningTone = 0; // Warm golden balance
+                        }
+                      });
+                      _scheduleLiveEffectsProcessing();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: isStudioActive
+                            ? LinearGradient(
+                                colors: [
+                                  const Color(0xFFE0A458).withValues(
+                                    alpha: 0.28,
+                                  ),
+                                  C.brand.withValues(alpha: 0.18),
+                                ],
+                              )
+                            : null,
+                        color: isStudioActive ? null : Colors.white.withValues(
+                          alpha: 0.06,
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isStudioActive
+                              ? const Color(0xFFE0A458)
+                              : Colors.white12,
+                          width: isStudioActive ? 1.4 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.auto_fix_high,
+                            size: 18,
+                            color: isStudioActive
+                                ? const Color(0xFFE0A458)
+                                : Colors.white70,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Studio Portrait',
+                                  style: syne(
+                                    sz: 12,
+                                    w: FontWeight.w800,
+                                    c: isStudioActive
+                                        ? const Color(0xFFF6D096)
+                                        : Colors.white,
+                                  ),
+                                ),
+                                Text(
+                                  'Warm skin tone • Matte shine • Crisp detail',
+                                  style: dm(sz: 9.5, c: Colors.white60),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isStudioActive
+                                  ? const Color(0xFFE0A458)
+                                  : Colors.white12,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              isStudioActive ? 'ON' : 'APPLY',
+                              style: dm(
+                                sz: 9,
+                                w: FontWeight.w800,
+                                c: isStudioActive ? Colors.black : Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
             _beautySliderRow(
               icon: Icons.face_retouching_natural,
               label: 'Skin Smoothing',

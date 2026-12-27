@@ -38,6 +38,7 @@ class NecxaEffectsEngine {
     double contrast = 1.0,
     double saturation = 1.0,
     double hue = 0.0,
+    double warmth = 0.0,
   }) {
     // 1. Start with identity
     var m = _identity();
@@ -54,6 +55,11 @@ class NecxaEffectsEngine {
     // 5. Hue
     if (hue.abs() > 0.001) {
       m = _applyHue(m, hue);
+    }
+
+    // 6. Warmth / white-balance skin correction
+    if (warmth.abs() > 0.001) {
+      m = _applyWarmth(m, warmth);
     }
 
     return m;
@@ -77,6 +83,7 @@ class NecxaEffectsEngine {
       contrast: parameters.contrast,
       saturation: parameters.saturation,
       hue: parameters.hue,
+      warmth: parameters.warmth,
     );
   }
 
@@ -91,6 +98,7 @@ class NecxaEffectsEngine {
     final strength = meta == null || meta.isNone
         ? 0.0
         : intensity.clamp(0.0, 1.0);
+    final isStudioPortrait = meta?.isStudioPortrait ?? false;
     final brightness = (((meta?.brightness ?? 0.0) * strength) +
             (skinBrightening.clamp(0.0, 1.0) * 0.08))
         .clamp(-0.25, 0.25)
@@ -107,10 +115,11 @@ class NecxaEffectsEngine {
             .clamp(0.0, 2.0)
             .toDouble();
     final hue = ((meta?.hue ?? 0.0) * strength).clamp(-math.pi, math.pi).toDouble();
+    final baseWarmth = isStudioPortrait ? 0.16 * strength : 0.0;
     final toneWarmth = skinBrightening <= 0
         ? 0.0
         : (skinTone == 0 ? 0.12 : (skinTone == 1 ? -0.08 : 0.0));
-    final warmth = toneWarmth.clamp(-0.5, 0.5)
+    final warmth = (baseWarmth + toneWarmth).clamp(-0.5, 0.5)
         .toDouble();
     return NativeEffectParameters(
       brightness: brightness,
@@ -153,6 +162,18 @@ class NecxaEffectsEngine {
     if (native.hue.abs() > 0.001) {
       final hueDeg = (native.hue * 180.0 / math.pi).toStringAsFixed(2);
       parts.add('hue=h=$hueDeg');
+    }
+
+    if (meta.isStudioPortrait) {
+      // Gentle studio warmth on midtones/highlights, clean rich shadows,
+      // and subtle green-cast removal to match the live preview.
+      final rm = (0.06 * t).toStringAsFixed(3);
+      final gm = (-0.015 * t).toStringAsFixed(3);
+      final bm = (-0.055 * t).toStringAsFixed(3);
+      final rh = (0.03 * t).toStringAsFixed(3);
+      final bh = (-0.03 * t).toStringAsFixed(3);
+      parts.add('colorbalance=rm=$rm:gm=$gm:bm=$bm:rh=$rh:bh=$bh');
+      parts.add('unsharp=3:3:${(0.35 * t).toStringAsFixed(2)}:3:3:0.0');
     }
 
     return parts.join(',');
@@ -221,6 +242,22 @@ class NecxaEffectsEngine {
       r[0 + c] = hue3x3[0] * origR0[c] + hue3x3[1] * origG0[c] + hue3x3[2] * origB0[c];
       r[5 + c] = hue3x3[3] * origR0[c] + hue3x3[4] * origG0[c] + hue3x3[5] * origB0[c];
       r[10 + c] = hue3x3[6] * origR0[c] + hue3x3[7] * origG0[c] + hue3x3[8] * origB0[c];
+    }
+    return r;
+  }
+
+  /// Shifts colour balance gently warmer (positive) or cooler (negative)
+  /// while removing greenish indoor casts for natural golden-bronze skin tones.
+  static List<double> _applyWarmth(List<double> m, double warmth) {
+    final w = warmth.clamp(-0.5, 0.5);
+    final rScale = 1.0 + (w * 0.24);
+    final gScale = 1.0 - (w * 0.04);
+    final bScale = 1.0 - (w * 0.24);
+    final r = List<double>.from(m);
+    for (var c = 0; c < 5; c++) {
+      r[0 + c] *= rScale;
+      r[5 + c] *= gScale;
+      r[10 + c] *= bScale;
     }
     return r;
   }

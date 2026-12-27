@@ -370,9 +370,10 @@ internal class FaceBeautyFrameProcessor : LocalVideoTrack.ExternalVideoFrameProc
     }
 
     /**
-     * Lightweight face-region luma smoothing. It blends a small 3x3 neighbourhood
-     * with the original frame only inside the detected face bounds; no full-frame
-     * bitmap, texture upload, or per-frame temporary allocation is required.
+     * Edge-preserving face-region skin smoothing & specular shine roll-off.
+     * Uses a lightweight luma bilateral check so sharp boundaries (hair, beard,
+     * mustache, eyebrows, lashes, eyes) remain crisp while flat skin texture
+     * and oily specular highlights are smoothed naturally. Zero per-frame allocation.
      */
     private fun applySkinSmoothing(
         source: ByteBuffer, sourceStride: Int,
@@ -386,7 +387,12 @@ internal class FaceBeautyFrameProcessor : LocalVideoTrack.ExternalVideoFrameProc
         val right = min(width - 1, bounds.right)
         val top = max(1, bounds.top).coerceAtMost(height - 1)
         val bottom = min(height - 1, bounds.bottom)
-        val blend = amount.coerceIn(0f, 1f) * 0.28f
+        val normalized = amount.coerceIn(0f, 1f)
+        val blend = normalized * 0.58f
+        // Edge threshold: pixels differing more than this from centre (hair, beard,
+        // brows, eyelashes, eye outlines) are protected from blurring.
+        val edgeThreshold = 16f + normalized * 12f
+        val invEdgeThreshold = 1f / edgeThreshold
         if (left >= right || top >= bottom || blend <= 0f) return
         for (row in top until bottom) {
             val rowOffset = row * targetStride
@@ -421,19 +427,37 @@ internal class FaceBeautyFrameProcessor : LocalVideoTrack.ExternalVideoFrameProc
                 val chromaIndexV = (row / 2) * sourceVStride + (col / 2)
                 val u = sourceU.get(chromaIndexU).toInt() and 0xff
                 val v = sourceV.get(chromaIndexV).toInt() and 0xff
-                // Broad YUV skin-chroma gate avoids softening most background pixels,
-                // clothing and high-contrast facial features.
-                val skinMask = if (u in 65..145 && v in 125..195) 1f else 0.18f
+                // YUV skin-chroma gate avoids softening background, clothing,
+                // dark hair/beard, and eyes.
+                val inSkinChroma = u in 68..142 && v in 126..196
+                if (!inSkinChroma) continue
+
                 val centre = source.get(sourceRow + col).toInt() and 0xff
-                val horizontal = ((source.get(sourceRow + col - 1).toInt() and 0xff) +
-                    (source.get(sourceRow + col + 1).toInt() and 0xff)) * 0.5f
-                val vertical = ((source.get(sourceRow - sourceStride + col).toInt() and 0xff) +
-                    (source.get(sourceRow + sourceStride + col).toInt() and 0xff)) * 0.5f
-                val localAverage = (centre * 0.5f) + (horizontal * 0.25f) + (vertical * 0.25f)
+                // Protect very dark pixels (hairline, beard, eyebrows, pupils)
+                if (centre < 38) continue
+
+                val nL = source.get(sourceRow + col - 1).toInt() and 0xff
+                val nR = source.get(sourceRow + col + 1).toInt() and 0xff
+                val nU = source.get(sourceRow - sourceStride + col).toInt() and 0xff
+                val nD = source.get(sourceRow + sourceStride + col).toInt() and 0xff
+
+                val wL = (1f - kotlin.math.abs(nL - centre) * invEdgeThreshold).coerceIn(0f, 1f)
+                val wR = (1f - kotlin.math.abs(nR - centre) * invEdgeThreshold).coerceIn(0f, 1f)
+                val wU = (1f - kotlin.math.abs(nU - centre) * invEdgeThreshold).coerceIn(0f, 1f)
+                val wD = (1f - kotlin.math.abs(nD - centre) * invEdgeThreshold).coerceIn(0f, 1f)
+
+                val wSum = 1f + wL + wR + wU + wD
+                var smoothed = (centre + nL * wL + nR * wR + nU * wU + nD * wD) / wSum
+
+                // Specular shine / oily glare roll-off on bright forehead, nose & cheek spots
+                if (smoothed > 158f) {
+                    val excess = smoothed - 158f
+                    smoothed -= excess * (0.28f * normalized)
+                }
+
                 val current = target.get(index).toInt() and 0xff
-                val pixelBlend = blend * skinMask
-                target.put(index, (current * (1f - pixelBlend) + localAverage * pixelBlend)
-                    .toInt().coerceIn(0, 255).toByte())
+                val outLuma = current * (1f - blend) + smoothed * blend
+                target.put(index, outLuma.toInt().coerceIn(0, 255).toByte())
             }
         }
     }
@@ -542,14 +566,20 @@ internal class FaceBeautyFrameProcessor : LocalVideoTrack.ExternalVideoFrameProc
         brightness: Float, contrast: Float
     ) {
         val offset = brightness * 255f
+        val shadowDepth = ((contrast - 1.05f).coerceIn(0f, 0.25f)) * 18f
         for (row in 0 until height) {
             val rowOffset = row * stride
             for (col in 0 until width) {
                 val index = rowOffset + col
                 val value = plane.get(index).toInt() and 0xff
-                val graded = ((value - 128f) * contrast + 128f + offset)
-                    .toInt().coerceIn(0, 255)
-                plane.put(index, graded.toByte())
+                var graded = (value - 128f) * contrast + 128f + offset
+                // Gently deepen shadows (hair, beard, pupils, dark clothing)
+                // without crushing midtone skin brightness.
+                if (shadowDepth > 0f && graded < 96f) {
+                    val t = 1f - (graded.coerceAtLeast(0f) / 96f)
+                    graded -= shadowDepth * t * t
+                }
+                plane.put(index, graded.toInt().coerceIn(0, 255).toByte())
             }
         }
     }

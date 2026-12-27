@@ -469,85 +469,119 @@ Respond in STRICT JSON ONLY (no markdown formatting, no other text):
   "reasoning": "<one concise sentence>"
 }`
 
-  let rawText = ''
-
-  // 1. Try Nebius Cosmos3-Super-Reasoner first
-  if (NEBIUS_API_KEY) {
-    try {
-      const nebiusRes = await fetch('https://api.tokenfactory.nebius.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${NEBIUS_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+  const providers = [
+    NEBIUS_API_KEY
+      ? {
+          name: 'nebius-cosmos3-holding',
+          apiKey: NEBIUS_API_KEY,
+          endpoint: 'https://api.tokenfactory.nebius.com/v1/chat/completions',
           model: 'nvidia/Cosmos3-Super-Reasoner',
-          messages: [{
-            role: 'user',
-            content: [
-              { type: 'image_url', image_url: { url: imageUrl } },
-              { type: 'text', text: promptText }
-            ]
-          }],
-          max_tokens: 256,
-          temperature: 0.1,
-        }),
-      })
+          maxTokens: 1024,
+        }
+      : null,
+    NVIDIA_API_KEY && NVIDIA_VISION_MODEL
+      ? {
+          name: 'nvidia-vision-holding',
+          apiKey: NVIDIA_API_KEY,
+          endpoint: NVIDIA_API_URL,
+          model: NVIDIA_VISION_MODEL,
+          maxTokens: 512,
+        }
+      : null,
+  ].filter((provider): provider is NonNullable<typeof provider> => provider !== null)
 
-      if (nebiusRes.ok) {
-        const data = await nebiusRes.json()
-        rawText = data?.choices?.[0]?.message?.content ?? ''
-      } else {
-        console.warn(`[Nebius Holding] status ${nebiusRes.status}`)
-      }
-    } catch (e: any) {
-      console.warn('[Nebius Holding] error:', e.message)
-    }
-  }
+  let rawText = ''
+  let lastError = ''
 
-  // 2. Try optional NVIDIA Vision override if Nebius didn't succeed
-  if (!rawText && NVIDIA_API_KEY && NVIDIA_VISION_MODEL) {
+  for (const provider of providers) {
     try {
-      const nvidiaRes = await fetch(NVIDIA_API_URL, {
+      const res = await fetch(provider.endpoint, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${NVIDIA_API_KEY}`,
+          Authorization: `Bearer ${provider.apiKey}`,
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          model: NVIDIA_VISION_MODEL,
+          model: provider.model,
           messages: [{
             role: 'user',
+            // Text-first multimodal shape matches the working liveness call.
             content: [
+              { type: 'text', text: promptText },
               { type: 'image_url', image_url: { url: imageUrl } },
-              { type: 'text', text: promptText }
-            ]
+            ],
           }],
-          max_tokens: 256,
+          max_tokens: provider.maxTokens,
           temperature: 0.1,
         }),
       })
 
-      if (nvidiaRes.ok) {
-        const data = await nvidiaRes.json()
-        rawText = data?.choices?.[0]?.message?.content ?? ''
-      } else {
-        console.warn(`[NVIDIA Holding] status ${nvidiaRes.status}`)
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => res.statusText)
+        lastError = `${provider.name} HTTP ${res.status}: ${errBody.slice(0, 300)}`
+        console.warn(`[Holding Check] ${lastError}`)
+        continue
       }
+
+      const data = await res.json()
+      const message = data?.choices?.[0]?.message ?? {}
+      const parts = [message.content, message.reasoning_content, data?.output_text]
+      const extracted = parts
+        .filter((part: unknown) => part !== null && part !== undefined)
+        .map((part: unknown) => {
+          if (typeof part === 'string') return part
+          if (Array.isArray(part)) {
+            return part
+              .map((item: unknown) => {
+                if (typeof item === 'string') return item
+                if (typeof item !== 'object' || item === null) return ''
+                if ('text' in item) return String((item as { text?: unknown }).text ?? '')
+                if ('content' in item) return String((item as { content?: unknown }).content ?? '')
+                return ''
+              })
+              .join('')
+          }
+          return typeof part === 'object' ? JSON.stringify(part) : String(part)
+        })
+        .join('\n')
+        .trim()
+
+      if (extracted) {
+        rawText = extracted
+        break
+      }
+      lastError = `${provider.name} returned empty content`
+      console.warn(`[Holding Check] ${lastError}`)
     } catch (e: any) {
-      console.warn('[NVIDIA Holding] error:', e.message)
+      lastError = `${provider.name} error: ${e.message}`
+      console.warn(`[Holding Check] ${lastError}`)
     }
   }
 
   if (!rawText) {
-    throw new Error('Vision AI provider unavailable for holding check')
+    throw new Error(lastError || 'Vision AI provider unavailable for holding check')
   }
 
   const jsonMatch = rawText.match(/\{[\s\S]*\}/)
-  if (!jsonMatch) throw new Error(`Holding check returned non-JSON: ${rawText.slice(0, 200)}`)
+  let parsed: Record<string, unknown> | null = null
+  if (jsonMatch) {
+    try {
+      parsed = JSON.parse(jsonMatch[0])
+    } catch {
+      const allMatches = [...rawText.matchAll(/\{[^{}]*\}/g)]
+      const lastMatch = allMatches[allMatches.length - 1]
+      if (lastMatch) {
+        try {
+          parsed = JSON.parse(lastMatch[0])
+        } catch {
+          parsed = null
+        }
+      }
+    }
+  }
+  if (!parsed) throw new Error(`Holding check returned non-JSON: ${rawText.slice(0, 200)}`)
 
-  const parsed = JSON.parse(jsonMatch[0])
   const holding_confirmed = Boolean(parsed.holding_confirmed)
   const person_detected = Boolean(parsed.person_detected)
   const id_card_detected = Boolean(parsed.id_card_detected)
@@ -648,7 +682,7 @@ serve(async (req) => {
           reasonCode: 'holding_check_unavailable',
           retryable: true,
           feedback: 'The holding verification is temporarily unavailable. Please retry shortly.',
-        }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        }), { status: 503, headers: responseHeaders })
       }
 
       const feedback = holdingResult.verified
@@ -671,7 +705,7 @@ serve(async (req) => {
         feedback,
         verificationSessionId: sessionId,
         sessionLink,
-      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      }), { headers: responseHeaders })
     }
 
     // ─────────────────────────────────────────────────────────────────────────

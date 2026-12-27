@@ -95,5 +95,30 @@ abstract final class FacePresets {
     complexion: 0.5,
   );
 
-  static const all = [original, natural, fresh, sharp, glow, glam, soft];
+  static const studioPortrait = FacePreset(
+    id: 'studio_portrait',
+    name: 'Studio',
+    audience: FacePresetAudience.universal,
+    isPro: false,
+    skinSmooth: 0.56,
+    skinTone: 0.34,
+    eyeEnhance: 0.28,
+    lipEnhance: 0.14,
+    jawDefinition: 0.12,
+    lighting: 0.38,
+    sharpening: 0.32,
+    beardDetail: 0.36,
+    complexion: 0.42,
+  );
+
+  static const all = [
+    original,
+    studioPortrait,
+    natural,
+    fresh,
+    sharp,
+    glow,
+    glam,
+    soft,
+  ];
 }

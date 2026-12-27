@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 import 'package:universal_io/io.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -100,6 +102,43 @@ class _ListingWizardState extends State<ListingWizardScreen> {
   String? _mintEventId;
   final GlobalKey<_NeuralScannerOverlayState> _scannerKey = GlobalKey();
 
+  Future<Map<String, String>?> _reverseGeocode(double lat, double lng) async {
+    try {
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&zoom=14&addressdetails=1',
+      );
+      final res = await http
+          .get(uri, headers: {'User-Agent': 'NecxaApp/2.0 (location-pin)'})
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final addr = (data['address'] as Map<String, dynamic>?) ?? const {};
+      final district = (addr['county'] ??
+              addr['state_district'] ??
+              addr['city_district'] ??
+              addr['suburb'] ??
+              addr['municipality'] ??
+              addr['state'] ??
+              '')
+          .toString()
+          .trim();
+      final city = (addr['city'] ??
+              addr['town'] ??
+              addr['village'] ??
+              addr['suburb'] ??
+              addr['municipality'] ??
+              addr['county'] ??
+              '')
+          .toString()
+          .trim();
+      if (district.isEmpty && city.isEmpty) return null;
+      return {'district': district, 'city': city};
+    } catch (e) {
+      debugPrint('Reverse geocode error: $e');
+      return null;
+    }
+  }
+
   Future<void> _autofillGpsLocation() async {
     if (_locatingGps) return;
     setState(() => _locatingGps = true);
@@ -107,13 +146,21 @@ class _ListingWizardState extends State<ListingWizardScreen> {
       await widget.state.captureGps();
       final pos = widget.state.currentGps;
       if (pos != null) {
-        if (_districtCtrl.text.trim().isEmpty || _districtCtrl.text.trim().toLowerCase() == 'kololo') {
-          _districtCtrl.text = 'Kampala Central';
+        _gpsPosition = pos;
+        final place = await _reverseGeocode(pos.latitude, pos.longitude);
+        final resolvedDistrict = place?['district'] ?? '';
+        final resolvedCity = place?['city'] ?? '';
+        if (resolvedDistrict.isNotEmpty) {
+          _districtCtrl.text = resolvedDistrict;
         }
-        if (_cityCtrl.text.trim().isEmpty) {
-          _cityCtrl.text = 'Kampala';
+        if (resolvedCity.isNotEmpty) {
+          _cityCtrl.text = resolvedCity;
         }
         if (mounted) {
+          final locLabel = [
+            if (_districtCtrl.text.trim().isNotEmpty) _districtCtrl.text.trim(),
+            if (_cityCtrl.text.trim().isNotEmpty) _cityCtrl.text.trim(),
+          ].join(', ');
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Row(
@@ -122,7 +169,9 @@ class _ListingWizardState extends State<ListingWizardScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '📍 GPS Pin Locked (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}). Location set to ${_districtCtrl.text}, ${_cityCtrl.text}!',
+                      locLabel.isNotEmpty
+                          ? '📍 GPS Pin Locked (${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}). Location set to $locLabel!'
+                          : '📍 GPS Coordinates Locked (${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}). Please confirm District & City.',
                       style: syne(sz: 11.5, w: FontWeight.w700, c: Colors.black),
                     ),
                   ),
@@ -1066,15 +1115,33 @@ class _ListingWizardState extends State<ListingWizardScreen> {
   Future<void> _lockGps() async {
     setState(() => _loading = true);
     try {
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.best,
-      );
+      await widget.state.captureGps();
+      final pos = widget.state.currentGps;
+      if (pos == null) {
+        throw UserMessageException(
+          widget.state.gpsError ??
+              'Could not lock a GPS signal. Please move near a window or outdoors and retry.',
+        );
+      }
+      if (_districtCtrl.text.trim().isEmpty || _cityCtrl.text.trim().isEmpty) {
+        final place = await _reverseGeocode(pos.latitude, pos.longitude);
+        if (_districtCtrl.text.trim().isEmpty &&
+            (place?['district']?.isNotEmpty ?? false)) {
+          _districtCtrl.text = place!['district']!;
+        }
+        if (_cityCtrl.text.trim().isEmpty &&
+            (place?['city']?.isNotEmpty ?? false)) {
+          _cityCtrl.text = place!['city']!;
+        }
+      }
       final result = await ListingSyncService.submitGpsLock(
         lat: pos.latitude,
         lng: pos.longitude,
         accuracy: pos.accuracy,
-        reportedAddress: _districtCtrl.text,
-        reportedDistrict: _districtCtrl.text,
+        reportedAddress: _cityCtrl.text.trim().isNotEmpty
+            ? '${_districtCtrl.text.trim()}, ${_cityCtrl.text.trim()}'
+            : _districtCtrl.text.trim(),
+        reportedDistrict: _districtCtrl.text.trim(),
         idempotencyKey: '$_submissionIdempotencyKey:gps',
       );
       final gpsNodeId =

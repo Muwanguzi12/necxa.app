@@ -26,6 +26,7 @@ class _FacePresetSheetState extends State<FacePresetSheet> {
   Color _presetColor(FacePreset preset) {
     return switch (preset.id) {
       'original' => const Color(0xFF747A80),
+      'studio_portrait' => const Color(0xFFE0A458),
       'natural' => C.brand,
       'fresh' => const Color(0xFF5BC58A),
       'sharp' => const Color(0xFFB5BEC9),

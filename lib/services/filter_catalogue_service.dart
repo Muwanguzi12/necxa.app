@@ -90,7 +90,23 @@ class NecxaFilterMeta {
     category: 'color',
   );
 
+  /// Real-time Studio Portrait enhancement preset (warm balanced skin tone,
+  /// matte shine control, rich contrast, crisp hair/beard/eye detail).
+  static const NecxaFilterMeta studioPortrait = NecxaFilterMeta(
+    id: 'builtin-studio-portrait',
+    displayName: 'Studio Portrait',
+    category: 'beauty',
+    description: 'Warm balanced skin tone, matte shine control & crisp detail',
+    brightness: 0.04,
+    contrast: 1.14,
+    saturation: 1.12,
+    hue: 0.02,
+    colorMatrixPreset: 'studio_portrait',
+  );
+
   bool get isNone => id == 'none';
+  bool get isStudioPortrait =>
+      id == studioPortrait.id || colorMatrixPreset == 'studio_portrait';
 }
 
 class FilterCatalogueService {
@@ -100,9 +116,19 @@ class FilterCatalogueService {
 
   static List<NecxaFilterMeta> _cached = [];
 
+  static List<NecxaFilterMeta> _withBuiltIns(List<NecxaFilterMeta> items) {
+    final hasStudio = items.any((f) => f.isStudioPortrait);
+    return [
+      NecxaFilterMeta.none,
+      if (!hasStudio) NecxaFilterMeta.studioPortrait,
+      ...items.where((f) => !f.isNone),
+    ];
+  }
+
   /// Built-in fallback filters when offline or before initial network fetch
   static List<NecxaFilterMeta> get fallbackFilters => const [
     NecxaFilterMeta.none,
+    NecxaFilterMeta.studioPortrait,
     NecxaFilterMeta(
       id: 'builtin-natural',
       displayName: 'Natural',
@@ -189,7 +215,7 @@ class FilterCatalogueService {
         final list = (jsonDecode(cached) as List)
             .map((e) => NecxaFilterMeta.fromJson(e as Map<String, dynamic>))
             .toList();
-        _cached = [NecxaFilterMeta.none, ...list];
+        _cached = _withBuiltIns(list);
         return _cached;
       } catch (_) {}
     }
@@ -205,7 +231,7 @@ class FilterCatalogueService {
           .toList();
       await prefs.setString(_cacheKey, jsonEncode(data));
       await prefs.setInt(_cacheTsKey, now);
-      _cached = [NecxaFilterMeta.none, ...list];
+      _cached = _withBuiltIns(list);
       return _cached;
     } catch (e) {
       debugPrint('[FilterCatalogue] Supabase load failed: $e');
@@ -214,7 +240,7 @@ class FilterCatalogueService {
           final list = (jsonDecode(cached) as List)
               .map((e) => NecxaFilterMeta.fromJson(e as Map<String, dynamic>))
               .toList();
-          _cached = [NecxaFilterMeta.none, ...list];
+          _cached = _withBuiltIns(list);
           return _cached;
         } catch (_) {}
       }
