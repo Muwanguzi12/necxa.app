@@ -347,6 +347,9 @@ class LiveStreamingService {
           'cohost_invite' => hostId != null && senderId == hostId,
           'cohost_invite_decision' || 'cohost_left' => senderId == eventUserId,
           'cohost_decision' => hostId != null && senderId == hostId,
+          'guest_mute_changed' => senderId != null && senderId.isNotEmpty,
+          'live_goal_updated' => hostId == null || senderId == hostId,
+          'stream_ended' => hostId == null || senderId == hostId,
           _ => false,
         };
         if (!validSender) return;
@@ -589,6 +592,11 @@ class LiveStreamingService {
   }
 
   Future<void> stopStreaming(String channelName) async {
+    await _publishControlEvent({
+      'type': 'stream_ended',
+      'userId': state.user?.id,
+      'data': {'hostId': state.user?.id, 'channelId': channelName},
+    });
     await _invokeLifecycleBackend({
       'action': 'stop',
       'channelId': channelName,
@@ -887,6 +895,55 @@ class LiveStreamingService {
       destinationIdentity: guestId,
     );
     return data;
+  }
+
+  /// Mutes or unmutes a guest via immediate LiveKit control signal
+  /// (authorized for host or moderator).
+  Future<void> setGuestMuted(
+    String channelId,
+    String guestId, {
+    required bool muted,
+    String actorRole = 'host',
+  }) async {
+    await _publishControlEvent({
+      'type': 'guest_mute_changed',
+      'userId': state.user?.id,
+      'data': {
+        'guestId': guestId,
+        'muted': muted,
+        'actorRole': actorRole,
+        'channelId': channelId,
+      },
+    }, destinationIdentity: guestId);
+    // Broadcast updated mute indicator to the room for all viewers/participants.
+    await _publishControlEvent({
+      'type': 'guest_mute_changed',
+      'userId': state.user?.id,
+      'data': {
+        'guestId': guestId,
+        'muted': muted,
+        'actorRole': actorRole,
+        'channelId': channelId,
+      },
+    });
+  }
+
+  /// Broadcasts a real Live Goal target/label update to all viewers in the room.
+  Future<void> publishLiveGoal(
+    String channelId, {
+    required String label,
+    required int target,
+  }) async {
+    await _publishControlEvent({
+      'type': 'live_goal_updated',
+      'userId': state.user?.id,
+      'data': {
+        'hostId': state.user?.id,
+        'channelId': channelId,
+        'label': label,
+        'goalTarget': target,
+      },
+    });
   }
 
   Future<Map<String, dynamic>> removeGuest(

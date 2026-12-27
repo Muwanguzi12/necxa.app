@@ -24,6 +24,9 @@ import '../services/filter_catalogue_service.dart';
 import '../services/screen_wakelock_service.dart';
 import '../utils/live_stream_queue.dart';
 import '../effects_engine/necxa_effects_engine.dart';
+import 'package:audioplayers/audioplayers.dart';
+import '../models/music_models.dart';
+import '../services/music_library_service.dart';
 
 enum _GuestJoinMode { video, audioOnly }
 
@@ -162,6 +165,12 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   DateTime? _plannedBroadcastTime;
   final TextEditingController _liveTitleController = TextEditingController();
   String _liveGoal = '';
+  int _liveGoalTarget = 100;
+  final MusicLibraryService _musicService = MusicLibraryService();
+  final AudioPlayer _liveMusicPlayer = AudioPlayer();
+  double _liveMusicVolume = 0.35;
+  bool _streamEndedOverlayVisible = false;
+  Timer? _autoExitTimer;
   int _greenRoomModeIndex = 1; // 0=Flip, 1=Camera, 2=Voice, 3=Gaming
   bool _isFlippingCamera = false;
   bool _isFocusingCamera = false;
@@ -316,15 +325,11 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     if (rawSummary is Map) {
       _applyLiveSummary(Map<String, dynamic>.from(rawSummary));
     }
-    if (event['streamEnded'] == true) {
+    if (event['streamEnded'] == true ||
+        event['type']?.toString() == 'stream_ended') {
       setState(() => _reactionBursts.clear());
       if (!widget.isHost) {
-        unawaited(_refreshLiveQueue());
-        _showToast(
-          _liveQueue.length > 1
-              ? 'This live ended. Swipe up or down to watch another live.'
-              : 'This live session has ended.',
-        );
+        _handleRemoteStreamEnded();
       }
       return;
     }
@@ -341,6 +346,44 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
 
     final type = event['type']?.toString();
     if (type == null || type.isEmpty) return;
+
+    if (type == 'guest_mute_changed') {
+      final data = event['data'] is Map
+          ? Map<String, dynamic>.from(event['data'] as Map)
+          : const <String, dynamic>{};
+      final targetGuestId = data['guestId']?.toString();
+      final muted = data['muted'] == true;
+      final actorRole = data['actorRole']?.toString() ?? 'host';
+      if (targetGuestId != null && targetGuestId == widget.state.user?.id) {
+        unawaited(widget.state.live.setMicrophoneEnabled(!muted));
+        _showToast(
+          muted
+              ? 'You were muted by the $actorRole.'
+              : 'You were unmuted by the $actorRole.',
+        );
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (type == 'live_goal_updated') {
+      final data = event['data'] is Map
+          ? Map<String, dynamic>.from(event['data'] as Map)
+          : const <String, dynamic>{};
+      final target = (data['goalTarget'] as num?)?.toInt();
+      final label = data['label']?.toString() ?? '';
+      if (mounted) {
+        setState(() {
+          if (label.isNotEmpty) _liveGoal = label;
+          if (target != null && target > 0) {
+            _liveGoalTarget = target;
+            _giftSummary = {..._giftSummary, 'goalTarget': target};
+          }
+        });
+      }
+      return;
+    }
+
     if (event['transport'] == 'livekit' && type.startsWith('cohost_')) {
       // Room data is an immediate wake-up signal. MongoDB remains authoritative.
       _liveStateSignalTimer?.cancel();
@@ -1355,8 +1398,25 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     }
   }
 
+  void _handleRemoteStreamEnded() {
+    if (_streamEndedOverlayVisible || !mounted) return;
+    setState(() => _streamEndedOverlayVisible = true);
+    unawaited(_liveMusicPlayer.stop());
+    unawaited(widget.state.live.leaveChannel());
+    _showToast('This live has ended. Returning you back...');
+    _autoExitTimer?.cancel();
+    _autoExitTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _autoExitTimer?.cancel();
+    unawaited(_liveMusicPlayer.dispose());
     _faceSymmetryUpdateTimer?.cancel();
     _faceSymmetryProcessorAttached = false;
     // Resolve the attached ID only after any in-flight attach/update finishes.
@@ -1534,53 +1594,34 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   void _openMusicPickerSheet() {
     HapticFeedback.mediumImpact();
 
-    const tracks = <Map<String, dynamic>>[
-      {
-        'title': 'Trending Afrobeats',
-        'artist': 'Various Artists',
-        'duration': '3:12',
-        'icon': Icons.music_note,
-      },
-      {
-        'title': 'Lo-Fi Chill',
-        'artist': 'Lo-Fi Hub',
-        'duration': '4:05',
-        'icon': Icons.headphones,
-      },
-      {
-        'title': 'Hip-Hop Vibes',
-        'artist': 'Urban Collective',
-        'duration': '2:58',
-        'icon': Icons.album,
-      },
-      {
-        'title': 'Pop Hits Mix',
-        'artist': 'Top Charts',
-        'duration': '3:44',
-        'icon': Icons.queue_music,
-      },
-      {
-        'title': 'Afro Dance',
-        'artist': 'DJ Necxa',
-        'duration': '3:20',
-        'icon': Icons.graphic_eq,
-      },
-      {
-        'title': 'R&B Smooth',
-        'artist': 'Soul Station',
-        'duration': '4:18',
-        'icon': Icons.piano,
-      },
-    ];
-
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) {
         String? localSelected = _selectedMusicTrack;
+        String? localAudioUrl;
+        double localVolume = _liveMusicVolume;
+        bool loading = true;
+        List<MusicTrack> tracks = [];
+        bool startedLoad = false;
+
         return StatefulBuilder(
           builder: (ctx, setLocal) {
+            if (!startedLoad) {
+              startedLoad = true;
+              _musicService.searchMusic(limit: 20).then((loaded) {
+                if (ctx.mounted) {
+                  setLocal(() {
+                    tracks = loaded;
+                    loading = false;
+                  });
+                }
+              }).catchError((_) {
+                if (ctx.mounted) setLocal(() => loading = false);
+              });
+            }
+
             return Container(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
               decoration: BoxDecoration(
@@ -1596,7 +1637,6 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Handle bar
                     Center(
                       child: Container(
                         width: 40,
@@ -1608,8 +1648,6 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                         ),
                       ),
                     ),
-
-                    // Header
                     Row(
                       children: [
                         Container(
@@ -1639,7 +1677,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                               ),
                             ),
                             Text(
-                              'Background music for your stream',
+                              'Real tracks from Necxa Music Library',
                               style: dm(sz: 11, c: Colors.white54),
                             ),
                           ],
@@ -1649,7 +1687,11 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                           GestureDetector(
                             onTap: () {
                               HapticFeedback.lightImpact();
-                              setLocal(() => localSelected = null);
+                              unawaited(_liveMusicPlayer.stop());
+                              setLocal(() {
+                                localSelected = null;
+                                localAudioUrl = null;
+                              });
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(
@@ -1675,109 +1717,196 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                           ),
                       ],
                     ),
-
-                    const SizedBox(height: 18),
-
-                    // Track list
-                    ...tracks.map((track) {
-                      final title = track['title'] as String;
-                      final isActive = localSelected == title;
-                      return GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setLocal(() => localSelected = title);
-                        },
-                        behavior: HitTestBehavior.opaque,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 11,
+                    const SizedBox(height: 16),
+                    if (loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: CircularProgressIndicator(
+                            color: Color(0xFF00E5FF),
                           ),
-                          decoration: BoxDecoration(
-                            color: isActive
-                                ? const Color(
-                                    0xFF7B2FFF,
-                                  ).withValues(alpha: 0.22)
-                                : Colors.white.withValues(alpha: 0.04),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: isActive
-                                  ? const Color(
-                                      0xFF00E5FF,
-                                    ).withValues(alpha: 0.55)
-                                  : Colors.white.withValues(alpha: 0.08),
-                            ),
+                        ),
+                      )
+                    else if (tracks.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: Text(
+                            'No music tracks available right now.',
+                            style: dm(sz: 12.5, c: Colors.white54),
                           ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 38,
-                                height: 38,
+                        ),
+                      )
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 280),
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: tracks.length,
+                          itemBuilder: (_, idx) {
+                            final track = tracks[idx];
+                            final title = track.title;
+                            final isActive = localSelected == title;
+                            final audioUrl = track.audioUrl;
+                            return GestureDetector(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setLocal(() {
+                                  localSelected = title;
+                                  localAudioUrl = audioUrl;
+                                });
+                                if (audioUrl.isNotEmpty) {
+                                  unawaited(
+                                    _liveMusicPlayer.setVolume(localVolume),
+                                  );
+                                  unawaited(
+                                    _liveMusicPlayer.play(UrlSource(audioUrl)),
+                                  );
+                                }
+                              },
+                              behavior: HitTestBehavior.opaque,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 11,
+                                ),
                                 decoration: BoxDecoration(
                                   color: isActive
                                       ? const Color(
                                           0xFF7B2FFF,
-                                        ).withValues(alpha: 0.35)
-                                      : Colors.white.withValues(alpha: 0.08),
-                                  shape: BoxShape.circle,
+                                        ).withValues(alpha: 0.22)
+                                      : Colors.white.withValues(alpha: 0.04),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: isActive
+                                        ? const Color(
+                                            0xFF00E5FF,
+                                          ).withValues(alpha: 0.55)
+                                        : Colors.white.withValues(alpha: 0.08),
+                                  ),
                                 ),
-                                child: Icon(
-                                  track['icon'] as IconData,
-                                  color: isActive
-                                      ? const Color(0xFF00E5FF)
-                                      : Colors.white54,
-                                  size: 18,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                child: Row(
                                   children: [
-                                    Text(
-                                      title,
-                                      style: dm(
-                                        sz: 13,
-                                        w: isActive
-                                            ? FontWeight.w700
-                                            : FontWeight.w500,
-                                        c: isActive
-                                            ? Colors.white
-                                            : Colors.white70,
+                                    Container(
+                                      width: 38,
+                                      height: 38,
+                                      decoration: BoxDecoration(
+                                        color: isActive
+                                            ? const Color(
+                                                0xFF7B2FFF,
+                                              ).withValues(alpha: 0.35)
+                                            : Colors.white.withValues(
+                                                alpha: 0.08,
+                                              ),
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        Icons.music_note_rounded,
+                                        color: isActive
+                                            ? const Color(0xFF00E5FF)
+                                            : Colors.white54,
+                                        size: 18,
                                       ),
                                     ),
-                                    Text(
-                                      '${track['artist']}  •  ${track['duration']}',
-                                      style: dm(sz: 10, c: Colors.white38),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: dm(
+                                              sz: 13,
+                                              w: isActive
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              c: isActive
+                                                  ? Colors.white
+                                                  : Colors.white70,
+                                            ),
+                                          ),
+                                          Text(
+                                            track.artistName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: dm(
+                                              sz: 10,
+                                              c: Colors.white38,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
+                                    if (isActive)
+                                      const Icon(
+                                        Icons.graphic_eq_rounded,
+                                        color: Color(0xFF00E5FF),
+                                        size: 18,
+                                      ),
                                   ],
                                 ),
                               ),
-                              if (isActive)
-                                const Icon(
-                                  Icons.check_circle,
-                                  color: Color(0xFF00E5FF),
-                                  size: 18,
-                                ),
-                            ],
-                          ),
+                            );
+                          },
                         ),
-                      );
-                    }),
-
-                    const SizedBox(height: 16),
-
-                    // Confirm button
+                      ),
+                    if (localSelected != null) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.volume_up_rounded,
+                            color: Colors.white60,
+                            size: 16,
+                          ),
+                          Expanded(
+                            child: Slider(
+                              value: localVolume,
+                              min: 0.0,
+                              max: 1.0,
+                              activeColor: const Color(0xFF00E5FF),
+                              inactiveColor: Colors.white12,
+                              onChanged: (v) {
+                                setLocal(() => localVolume = v);
+                                unawaited(_liveMusicPlayer.setVolume(v));
+                              },
+                            ),
+                          ),
+                          Text(
+                            '${(localVolume * 100).round()}%',
+                            style: dm(sz: 11, c: Colors.white70),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 12),
                     GestureDetector(
                       onTap: () {
                         HapticFeedback.mediumImpact();
                         Navigator.pop(ctx);
-                        setState(() => _selectedMusicTrack = localSelected);
+                        setState(() {
+                          _selectedMusicTrack = localSelected;
+                          _liveMusicVolume = localVolume;
+                        });
                         if (localSelected != null) {
+                          unawaited(
+                            _liveMusicPlayer.setReleaseMode(ReleaseMode.loop),
+                          );
+                          unawaited(_liveMusicPlayer.setVolume(localVolume));
+                          if (localAudioUrl != null &&
+                              localAudioUrl!.isNotEmpty) {
+                            unawaited(
+                              _liveMusicPlayer.play(UrlSource(localAudioUrl!)),
+                            );
+                          }
                           _showToast('🎵 Now playing: $localSelected');
                         } else {
+                          unawaited(_liveMusicPlayer.stop());
                           _showToast('Music removed from stream');
                         }
                       },
@@ -2988,40 +3117,34 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   }) {
     return GestureDetector(
       onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.5),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: hasGlow
-                    ? const Color(0xFF00E5FF)
-                    : Colors.white.withValues(alpha: 0.18),
-                width: 1.2,
-              ),
-              boxShadow: [
-                if (hasGlow)
-                  BoxShadow(
-                    color: const Color(0xFF00E5FF).withValues(alpha: 0.4),
-                    blurRadius: 10,
-                    spreadRadius: 1,
-                  ),
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              color: hasGlow ? const Color(0xFF00E5FF) : Colors.white,
+              size: 26,
+              shadows: const [
+                Shadow(color: Colors.black87, blurRadius: 8),
+                Shadow(color: Colors.black54, blurRadius: 3),
               ],
             ),
-            child: Icon(icon, color: Colors.white, size: 22),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: dm(sz: 10, w: FontWeight.w500, c: Colors.white),
-            textAlign: TextAlign.center,
-            maxLines: 2,
-          ),
-        ],
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: dm(sz: 10.5, w: FontWeight.w600, c: Colors.white).copyWith(
+                shadows: const [
+                  Shadow(color: Colors.black87, blurRadius: 6),
+                ],
+              ),
+              textAlign: TextAlign.center,
+              maxLines: 2,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -4701,6 +4824,54 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
             onClose: () => Navigator.pop(context),
           ),
 
+        // -- Stream Ended Overlay (auto-exits viewers after 2s) --
+        if (_streamEndedOverlayVisible)
+          Positioned.fill(
+            child: ColoredBox(
+              color: Colors.black.withValues(alpha: 0.78),
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.sensors_off_rounded,
+                        color: Colors.white70,
+                        size: 52,
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'This live has ended',
+                        style: syne(sz: 20, w: FontWeight.w800, c: Colors.white),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'The host ended the broadcast. Taking you back…',
+                        textAlign: TextAlign.center,
+                        style: dm(sz: 12.5, c: Colors.white60),
+                      ),
+                      const SizedBox(height: 18),
+                      FilledButton(
+                        onPressed: () {
+                          _autoExitTimer?.cancel();
+                          if (Navigator.of(context).canPop()) {
+                            Navigator.of(context).pop();
+                          }
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: C.brand,
+                          foregroundColor: Colors.black,
+                        ),
+                        child: const Text('Exit Now'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+
         // -- Gifting Layer --
         LiveGiftingOverlay(eventStream: _liveGiftEvents),
 
@@ -5400,7 +5571,26 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                     selectedColor: C.brand,
                     backgroundColor: Colors.white10,
                     onSelected: (val) {
-                      setState(() => _liveGoal = val ? g : '');
+                      final nextLabel = val ? g : '';
+                      final parsed =
+                          int.tryParse(g.replaceAll(RegExp(r'[^0-9]'), '')) ??
+                          100;
+                      final nextTarget = val ? parsed : 100;
+                      setState(() {
+                        _liveGoal = nextLabel;
+                        _liveGoalTarget = nextTarget;
+                        _giftSummary = {
+                          ..._giftSummary,
+                          'goalTarget': nextTarget,
+                        };
+                      });
+                      unawaited(
+                        widget.state.live.publishLiveGoal(
+                          _channelName,
+                          label: nextLabel,
+                          target: nextTarget,
+                        ),
+                      );
                       Navigator.pop(ctx);
                     },
                   );
@@ -5414,7 +5604,7 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                       controller: customCtrl,
                       style: dm(sz: 13, c: Colors.white),
                       decoration: InputDecoration(
-                        hintText: 'Or enter custom goal...',
+                        hintText: 'Or enter custom goal (e.g. 2,500 Coins)...',
                         hintStyle: dm(sz: 13, c: Colors.white38),
                         isDense: true,
                         filled: true,
@@ -5430,7 +5620,27 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                   ElevatedButton(
                     onPressed: () {
                       final text = customCtrl.text.trim();
-                      setState(() => _liveGoal = text);
+                      final parsed = int.tryParse(
+                        text.replaceAll(RegExp(r'[^0-9]'), ''),
+                      );
+                      final nextTarget = (parsed != null && parsed > 0)
+                          ? parsed
+                          : _liveGoalTarget;
+                      setState(() {
+                        _liveGoal = text;
+                        _liveGoalTarget = nextTarget;
+                        _giftSummary = {
+                          ..._giftSummary,
+                          'goalTarget': nextTarget,
+                        };
+                      });
+                      unawaited(
+                        widget.state.live.publishLiveGoal(
+                          _channelName,
+                          label: text,
+                          target: nextTarget,
+                        ),
+                      );
                       Navigator.pop(ctx);
                     },
                     style: ElevatedButton.styleFrom(
@@ -5695,37 +5905,73 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
     final safeTop = MediaQuery.paddingOf(context).top;
     final topSpace = safeTop + 126;
     final bottomSpace = (screenHeight * 0.34).clamp(250.0, 330.0);
-    final guestSlots = widget.isHost
-        ? (guests.length >= 4 ? 8 : 4)
-        : guests.length;
+    // Cap strictly at 8 active guests (no static empty placeholder tiles).
+    final activeGuests = guests.take(8).toList();
+
+    if (activeGuests.length == 1) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(6, topSpace, 6, bottomSpace),
+        child: Row(
+          children: [
+            Expanded(child: _participantVideoTile(host, isHostTile: true)),
+            const SizedBox(width: 4),
+            Expanded(child: _participantVideoTile(activeGuests.first)),
+          ],
+        ),
+      );
+    }
+
+    if (activeGuests.length == 2) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(6, topSpace, 6, bottomSpace),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 12,
+              child: _participantVideoTile(host, isHostTile: true),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              flex: 10,
+              child: Column(
+                children: [
+                  Expanded(child: _participantVideoTile(activeGuests[0])),
+                  const SizedBox(height: 4),
+                  Expanded(child: _participantVideoTile(activeGuests[1])),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final hostFlex = activeGuests.length <= 4 ? 11 : 9;
+    final guestFlex = activeGuests.length <= 4 ? 10 : 12;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(6, topSpace, 6, bottomSpace),
       child: Row(
         children: [
           Expanded(
-            flex: 11,
+            flex: hostFlex,
             child: _participantVideoTile(host, isHostTile: true),
           ),
           const SizedBox(width: 4),
           Expanded(
-            flex: 10,
+            flex: guestFlex,
             child: GridView.builder(
               padding: EdgeInsets.zero,
               physics: const NeverScrollableScrollPhysics(),
-              itemCount: guestSlots,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              itemCount: activeGuests.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 2,
                 crossAxisSpacing: 4,
                 mainAxisSpacing: 4,
-                childAspectRatio: 0.86,
+                childAspectRatio: activeGuests.length <= 4 ? 0.86 : 1.0,
               ),
-              itemBuilder: (context, index) {
-                if (index < guests.length) {
-                  return _participantVideoTile(guests[index]);
-                }
-                return _guestRequestTile();
-              },
+              itemBuilder: (context, index) =>
+                  _participantVideoTile(activeGuests[index]),
             ),
           ),
         ],
@@ -6146,12 +6392,68 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                       : 'GUEST',
                 ),
               ),
-              if (isMuted)
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Icon(Icons.mic_off_rounded, color: C.sub, size: 14),
+              Positioned(
+                top: 6,
+                right: 6,
+                child: Builder(
+                  builder: (_) {
+                    final myId = widget.state.user?.id;
+                    final isSelf = guestId == myId;
+                    final isMod =
+                        myId != null && _moderatorGuestIds.contains(myId);
+                    final canToggleMute =
+                        (!isHostTile && (widget.isHost || isMod)) || isSelf;
+                    if (!canToggleMute && !isMuted) {
+                      return const SizedBox.shrink();
+                    }
+                    return GestureDetector(
+                      onTap: !canToggleMute
+                          ? null
+                          : () async {
+                              HapticFeedback.selectionClick();
+                              final nextMuted = !isMuted;
+                              if (isSelf) {
+                                await widget.state.live.setMicrophoneEnabled(
+                                  !nextMuted,
+                                );
+                                if (mounted) setState(() {});
+                              } else {
+                                final role = widget.isHost
+                                    ? 'host'
+                                    : 'moderator';
+                                await widget.state.live.setGuestMuted(
+                                  _channelName,
+                                  guestId,
+                                  muted: nextMuted,
+                                  actorRole: role,
+                                );
+                                if (mounted) {
+                                  _showToast(
+                                    nextMuted
+                                        ? 'Muted $displayName'
+                                        : 'Unmuted $displayName',
+                                  );
+                                }
+                              }
+                            },
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: isMuted
+                              ? Colors.redAccent.withValues(alpha: 0.85)
+                              : Colors.black54,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                          color: Colors.white,
+                          size: 13,
+                        ),
+                      ),
+                    );
+                  },
                 ),
+              ),
               Positioned(
                 left: 7,
                 right: 7,
@@ -7500,26 +7802,190 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
   }
 
   Future<void> _shareLive() async {
-    try {
-      final creator = widget.isHost
-          ? widget.state.myDisplayName
-          : _hostDisplayName;
-      final shareResult = await SharePlus.instance.share(
-        ShareParams(
-          text:
-              'Watch ${creator ?? 'this creator'} live on NECXA: '
-              'https://necxa.app/live/${Uri.encodeComponent(_channelName)}',
+    final creator = widget.isHost
+        ? widget.state.myDisplayName
+        : _hostDisplayName;
+    final link = 'https://necxa.app/live/${Uri.encodeComponent(_channelName)}';
+    final shareText = 'Watch ${creator ?? 'this creator'} live on NECXA: $link';
+
+    final chats = widget.state.conversations;
+
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xF50F121A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: Colors.white24,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Text(
+                'Share Live',
+                style: syne(sz: 16, w: FontWeight.w800, c: Colors.white),
+              ),
+              const SizedBox(height: 12),
+              if (chats.isNotEmpty) ...[
+                Text(
+                  'Send to friends on Necxa',
+                  style: dm(sz: 11.5, w: FontWeight.w600, c: Colors.white60),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 78,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: chats.length.clamp(0, 12),
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (_, idx) {
+                      final chat = chats[idx];
+                      final displayName =
+                          (chat.otherName ?? '').trim().isNotEmpty
+                              ? chat.otherName!.trim()
+                              : 'Friend';
+                      final avatarUrl = chat.otherAvatar;
+                      return GestureDetector(
+                        onTap: () async {
+                          Navigator.pop(ctx);
+                          try {
+                            final previous = widget.state.activeConversation;
+                            widget.state.activeConversation = chat;
+                            await widget.state.sendChatMessage(shareText);
+                            widget.state.activeConversation = previous;
+                            final res = await widget.state.live.recordShare(
+                              _channelName,
+                            );
+                            final summary = res['summary'];
+                            if (mounted && summary is Map) {
+                              _applyLiveSummary(
+                                Map<String, dynamic>.from(summary),
+                              );
+                            }
+                            if (mounted) {
+                              _showToast('Sent live invite to $displayName');
+                            }
+                          } catch (_) {
+                            if (mounted) {
+                              _showToast('Could not send live invite.');
+                            }
+                          }
+                        },
+                        child: SizedBox(
+                          width: 60,
+                          child: Column(
+                            children: [
+                              CircleAvatar(
+                                radius: 22,
+                                backgroundColor: C.brand.withValues(
+                                  alpha: 0.25,
+                                ),
+                                backgroundImage: avatarUrl != null &&
+                                        avatarUrl.isNotEmpty
+                                    ? NetworkImage(avatarUrl)
+                                    : null,
+                                child: avatarUrl == null || avatarUrl.isEmpty
+                                    ? Text(
+                                        displayName[0].toUpperCase(),
+                                        style: syne(
+                                          sz: 14,
+                                          w: FontWeight.w800,
+                                          c: C.brand,
+                                        ),
+                                      )
+                                    : null,
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: dm(sz: 10, c: Colors.white70),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: link));
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) _showToast('Live link copied!');
+                      },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white24),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      icon: const Icon(Icons.link_rounded, size: 18),
+                      label: const Text('Copy Link'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        try {
+                          final shareResult = await SharePlus.instance.share(
+                            ShareParams(text: shareText),
+                          );
+                          if (shareResult.status != ShareResultStatus.success) {
+                            return;
+                          }
+                          final result = await widget.state.live.recordShare(
+                            _channelName,
+                          );
+                          final summary = result['summary'];
+                          if (mounted && summary is Map) {
+                            _applyLiveSummary(
+                              Map<String, dynamic>.from(summary),
+                            );
+                          }
+                        } catch (_) {
+                          if (mounted) {
+                            _showToast('Sharing is unavailable right now.');
+                          }
+                        }
+                      },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: C.brand,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      icon: const Icon(Icons.share_rounded, size: 18),
+                      label: const Text('Share Outside'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      );
-      if (shareResult.status != ShareResultStatus.success) return;
-      final result = await widget.state.live.recordShare(_channelName);
-      final summary = result['summary'];
-      if (mounted && summary is Map) {
-        _applyLiveSummary(Map<String, dynamic>.from(summary));
-      }
-    } catch (e) {
-      if (mounted) _showToast('Sharing is unavailable right now.');
-    }
+      ),
+    );
   }
 
   Future<void> _unpinCurrentProduct() async {
