@@ -3741,6 +3741,16 @@ serve(async (req) => {
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...cors, "Content-Type": "application/json" },
+    headers: {
+      ...cors,
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store, private, max-age=0, must-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0",
+      "CDN-Cache-Control": "no-store",
+      "Cloudflare-CDN-Cache-Control": "no-store",
+      "Vary": "Authorization, Origin",
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 }

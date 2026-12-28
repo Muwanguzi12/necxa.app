@@ -3,10 +3,20 @@ import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 const FINANCE_ENGINE_URL = Deno.env.get("FINANCE_ENGINE_URL")?.trim() ||
   "https://ayvescksetiuekoyfqar.supabase.co/functions/v1/finance-engine";
 
+const FINANCE_NO_STORE_HEADERS = {
+  "Content-Type": "application/json",
+  "Cache-Control": "no-store, private, max-age=0, must-revalidate",
+  "Pragma": "no-cache",
+  "Expires": "0",
+  "CDN-Cache-Control": "no-store",
+  "Cloudflare-CDN-Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+};
+
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: FINANCE_NO_STORE_HEADERS,
   });
 }
 
@@ -54,7 +64,7 @@ serve(async (req) => {
     const responseBody = await response.text();
     return new Response(responseBody, {
       status: response.status,
-      headers: { "Content-Type": "application/json" },
+      headers: FINANCE_NO_STORE_HEADERS,
     });
   } catch (error) {
     console.error("PesaPal IPN forwarding error:", error);

@@ -14,7 +14,16 @@ const corsHeaders = {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
+    headers: {
+      ...corsHeaders,
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store, private, max-age=0, must-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0",
+      "CDN-Cache-Control": "no-store",
+      "Cloudflare-CDN-Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
   });
 
 // ── HMAC-SHA256 Verification ────────────────────────────────────

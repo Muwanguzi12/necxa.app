@@ -83,29 +83,60 @@ async function getRedis() {
 const STORAGE_BUCKET = "media";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 
+const MEDIA_CDN_BASE_URL = (Deno.env.get("NECXA_MEDIA_CDN_BASE_URL") ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+const PUBLIC_MEDIA_BUCKETS = new Set([
+  "community-media",
+  "listing-photos",
+  "artist-media",
+  "avatars",
+]);
+
+function applyPublicCdnBase(originUrl: string): string {
+  if (!MEDIA_CDN_BASE_URL) return originUrl;
+  // Never route signed/private URLs or non-public buckets through the public CDN.
+  if (
+    originUrl.includes("/storage/v1/object/sign/") ||
+    originUrl.includes("/storage/v1/object/authenticated/") ||
+    originUrl.includes("/functions/v1/")
+  ) {
+    return originUrl;
+  }
+  const marker = "/storage/v1/object/public/";
+  const idx = originUrl.indexOf(marker);
+  if (idx === -1) return originUrl;
+  const suffix = originUrl.slice(idx + marker.length);
+  const bucket = suffix.split("/")[0];
+  if (!PUBLIC_MEDIA_BUCKETS.has(bucket)) return originUrl;
+  return `${MEDIA_CDN_BASE_URL}/storage/v1/object/public/${suffix}`;
+}
+
 function toStorageCdnUrl(path: string | null) {
   if (!path) return null;
-  if (path.startsWith('http')) return path;
+  if (path.startsWith("http")) return applyPublicCdnBase(path);
 
-  const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-  const cleanPath = path.replace(/^\/+/ , "");
-  
-  // If it's a listing path (userId/uuid.jpg), it belongs to listing-photos
-  // If it's a community path (community-media/...), it already has a bucket
-  if (!cleanPath.includes('/')) {
-    return `${SUPABASE_URL}/storage/v1/object/public/community-media/${cleanPath}`;
+  const originBase = Deno.env.get("SUPABASE_URL")!;
+  const cleanPath = path.replace(/^\/+/, "");
+
+  // If it's a single segment path, it belongs to community-media.
+  if (!cleanPath.includes("/")) {
+    return applyPublicCdnBase(
+      `${originBase}/storage/v1/object/public/community-media/${cleanPath}`,
+    );
   }
 
-  // Handle paths that don't start with a known bucket
-  const knownBuckets = ['community-media', 'listing-photos', 'artist-media', 'avatars'];
-  const firstPart = cleanPath.split('/')[0];
-  
-  if (knownBuckets.includes(firstPart)) {
-    return `${SUPABASE_URL}/storage/v1/object/public/${cleanPath}`;
+  const firstPart = cleanPath.split("/")[0];
+  if (PUBLIC_MEDIA_BUCKETS.has(firstPart)) {
+    return applyPublicCdnBase(
+      `${originBase}/storage/v1/object/public/${cleanPath}`,
+    );
   }
 
-  // Default fallback for listings: if it looks like userId/timestamp.jpg
-  return `${SUPABASE_URL}/storage/v1/object/public/listing-photos/${cleanPath}`;
+  // Default fallback for listings: userId/timestamp.jpg
+  return applyPublicCdnBase(
+    `${originBase}/storage/v1/object/public/listing-photos/${cleanPath}`,
+  );
 }
 
 function rewriteMediaUrls(post: any) {
