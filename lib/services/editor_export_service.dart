@@ -10,7 +10,7 @@ import '../models/edit_models.dart';
 import 'video_enhancement_service.dart';
 import 'filter_catalogue_service.dart';
 import 'ffmpeg_stub.dart'
-    if (dart.library.io) 'package:ffmpeg_kit_flutter_min_gpl/ffprobe_kit.dart'
+    if (dart.library.io) 'package:ffmpeg_kit_flutter_new_min_gpl/ffprobe_kit.dart'
     show FFprobeKit;
 
 class EditorExportResult {

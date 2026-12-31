@@ -441,13 +441,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.0"
-  ffmpeg_kit_flutter_min_gpl:
+  ffmpeg_kit_flutter_new_min_gpl:
     dependency: "direct main"
     description:
-      path: "plugins/ffmpeg_kit_flutter_min_gpl"
-      relative: true
-    source: path
-    version: "6.0.3"
+      name: ffmpeg_kit_flutter_new_min_gpl
+      sha256: a7c1b31e2f6591466f0117c1de15a6e5f47efca340700321751400324dd09ead
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.6.8"
   ffmpeg_kit_flutter_platform_interface:
     dependency: transitive
     description:
