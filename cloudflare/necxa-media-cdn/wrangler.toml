@@ -1,0 +1,18 @@
+name = "necxa-media-cdn"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Bind directly to media.necxa.uk so Cloudflare avoids Error 1014
+# (CNAME Cross-User Banned) when pulling from Supabase Storage.
+routes = [
+  { pattern = "media.necxa.uk/*", zone_name = "necxa.uk" }
+]
+
+[vars]
+SUPABASE_ORIGIN = "https://lzdtrmjcwzalckszdzpt.supabase.co"
+
+# Zero-egress R2 origin cache/mirror for eligible public media buckets only.
+# Create the bucket once with: npx wrangler r2 bucket create necxa-media
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "necxa-media"

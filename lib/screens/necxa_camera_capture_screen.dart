@@ -392,7 +392,7 @@ class _NecxaCameraCaptureScreenState extends State<NecxaCameraCaptureScreen> {
           // 2. Before / After preview indicator & active filter badge
           if (_activeFilter != null && !_activeFilter!.isNone)
             Positioned(
-              top: 70,
+              top: MediaQuery.paddingOf(context).top + 56,
               right: 16,
               child: GestureDetector(
                 onLongPressStart: (_) => setState(() => _previewDisabled = true),

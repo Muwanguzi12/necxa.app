@@ -6,6 +6,8 @@ import '../app_state.dart';
 import '../data.dart';
 import '../models/music_models.dart';
 import 'community/gift_container.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../services/media_delivery_service.dart';
 import 'dart:async';
 import 'dart:ui';
 import 'dart:math' as math;
@@ -2116,10 +2118,13 @@ class _ProductGridItem extends StatelessWidget {
             children: [
               Positioned.fill(
                 child: url != null
-                    ? Image.network(
-                        url,
+                    ? CachedNetworkImage(
+                        imageUrl: MediaDeliveryService.instance.resolveUrl(
+                          url,
+                          variant: MediaVariant.listingCard,
+                        ),
                         fit: BoxFit.cover,
-                        errorBuilder: (c, e, s) =>
+                        errorWidget: (c, e, s) =>
                             Container(color: C.card, child: Icon(Icons.broken_image, color: C.dim)),
                       )
                     : Container(color: C.dim, child: Icon(Icons.shopping_bag, color: C.dim)),
@@ -2211,10 +2216,13 @@ class _AvatarContainer extends StatelessWidget {
         padding: const EdgeInsets.all(3),
         child: ClipOval(
           child: _hasValidUrl
-              ? Image.network(
-                  url!.trim(),
+              ? CachedNetworkImage(
+                  imageUrl: MediaDeliveryService.instance.resolveUrl(
+                    url!.trim(),
+                    variant: MediaVariant.avatarMedium,
+                  ),
                   fit: BoxFit.cover,
-                  errorBuilder: (c, e, s) => Center(child: Icon(Icons.person, color: C.brand, size: size * .45)),
+                  errorWidget: (c, e, s) => Center(child: Icon(Icons.person, color: C.brand, size: size * .45)),
                 )
               : Center(child: Icon(Icons.person, color: C.dim, size: size * .45)),
         ),
@@ -2279,7 +2287,12 @@ class _GridItem extends StatelessWidget {
           border: Border.all(color: C.text.withValues(alpha: .1)),
           image: displayImage != null
               ? DecorationImage(
-                  image: NetworkImage(displayImage),
+                  image: CachedNetworkImageProvider(
+                    MediaDeliveryService.instance.resolveUrl(
+                      displayImage,
+                      variant: MediaVariant.feedThumb,
+                    ),
+                  ),
                   fit: BoxFit.cover,
                   onError: (_, __) {},
                   colorFilter: isVideo
@@ -2428,10 +2441,14 @@ class _GooboxMusicTrackTile extends StatelessWidget {
                           ),
                           clipBehavior: Clip.antiAlias,
                           child: coverUrl != null && coverUrl.isNotEmpty
-                              ? Image.network(
-                                  coverUrl,
+                              ? CachedNetworkImage(
+                                  imageUrl: MediaDeliveryService.instance
+                                      .resolveUrl(
+                                        coverUrl,
+                                        variant: MediaVariant.avatarSmall,
+                                      ),
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => const Icon(
+                                  errorWidget: (_, __, ___) => const Icon(
                                       Icons.music_note_rounded,
                                       color: Color(0xFFA855F7),
                                       size: 26),

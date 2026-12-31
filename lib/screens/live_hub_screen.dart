@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../app_state.dart';
 import '../widgets/necxa_bottom_nav.dart';
 import '../services/screen_wakelock_service.dart';
+import '../services/media_delivery_service.dart';
 import 'live_studio_screen.dart';
 
 class LiveHubScreen extends StatefulWidget {
@@ -549,7 +550,13 @@ class _LiveHubScreenState extends State<LiveHubScreen> {
                               border: Border.all(color: C.brand, width: 1),
                               image: avatar != null
                                   ? DecorationImage(
-                                      image: CachedNetworkImageProvider(avatar),
+                                      image: CachedNetworkImageProvider(
+                                        MediaDeliveryService.instance
+                                            .resolveUrl(
+                                              avatar,
+                                              variant: MediaVariant.avatarSmall,
+                                            ),
+                                      ),
                                       fit: BoxFit.cover,
                                     )
                                   : null,

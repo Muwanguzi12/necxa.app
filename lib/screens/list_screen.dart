@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import '../theme.dart';
 import '../app_state.dart';
 
@@ -19,11 +19,16 @@ class ListScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _buildNav(),
+        _buildNav(context),
         _buildProgress(),
         Expanded(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 40),
+            padding: EdgeInsets.fromLTRB(
+              18,
+              12,
+              18,
+              MediaQuery.paddingOf(context).bottom + 40,
+            ),
             child: _buildStep(),
           ),
         ),
@@ -31,11 +36,12 @@ class ListScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildNav() {
+  Widget _buildNav(BuildContext context) {
+    final topInset = MediaQuery.paddingOf(context).top;
     return Container(
-      color: C.card,
-      padding: const EdgeInsets.fromLTRB(18, 52, 18, 12),
+      padding: EdgeInsets.fromLTRB(18, topInset > 0 ? topInset + 10 : 14, 18, 12),
       decoration: BoxDecoration(
+        color: C.card,
         border: Border(bottom: BorderSide(color: C.border)),
       ),
       child: Row(

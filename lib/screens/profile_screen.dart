@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/commerce_service.dart';
 import '../services/support_service.dart';
 import '../services/smooth_action.dart';
+import '../services/media_delivery_service.dart';
 import '../utils/property_exclusivity.dart';
 import '../data.dart';
 
@@ -95,7 +96,11 @@ class _ProfileScreenState extends State<ProfileScreen>
               SliverToBoxAdapter(child: _MyPropertiesList(state: widget.state)),
               _buildStickyTabs(),
               _buildTabContent(),
-              const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
+              SliverPadding(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.paddingOf(context).bottom + 110,
+                ),
+              ),
             ],
           ),
 
@@ -157,8 +162,8 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   Widget _buildSliverHeader() {
-    return const SliverToBoxAdapter(
-      child: SizedBox(height: 120), // Placeholder for top HUD spacing
+    return SliverToBoxAdapter(
+      child: SizedBox(height: MediaQuery.paddingOf(context).top + 74),
     );
   }
 
@@ -201,7 +206,11 @@ class _ProfileScreenState extends State<ProfileScreen>
                                 widget.state.myProfile?['photo_url'];
                             return photoUrl != null
                                 ? CachedNetworkImage(
-                                    imageUrl: photoUrl,
+                                    imageUrl: MediaDeliveryService.instance
+                                        .resolveUrl(
+                                          photoUrl,
+                                          variant: MediaVariant.avatarMedium,
+                                        ),
                                     fit: BoxFit.cover,
                                     placeholder: (_, __) => Center(
                                       child: CircularProgressIndicator(
@@ -1152,9 +1161,11 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   Widget _buildFloatingBottomNav() {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final bottomPad = bottomInset > 0 ? bottomInset + 8 : 20.0;
     return Container(
-      height: 100,
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+      height: 64 + bottomPad + 16,
+      padding: EdgeInsets.fromLTRB(24, 0, 24, bottomPad),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,
@@ -1520,7 +1531,12 @@ class _ContentGridItem extends StatelessWidget {
               ),
               image: (thumbUrl != null || mediaUrl != null)
                   ? DecorationImage(
-                      image: NetworkImage(thumbUrl ?? mediaUrl!),
+                      image: CachedNetworkImageProvider(
+                        MediaDeliveryService.instance.resolveUrl(
+                          thumbUrl ?? mediaUrl!,
+                          variant: MediaVariant.feedThumb,
+                        ),
+                      ),
                       fit: BoxFit.cover,
                       colorFilter: isVideo
                           ? ColorFilter.mode(
@@ -2738,7 +2754,13 @@ class _MyPropertiesListState extends State<_MyPropertiesList> {
                   children: [
                     Expanded(
                       child: thumb != null 
-                        ? CachedNetworkImage(imageUrl: thumb, fit: BoxFit.cover) 
+                        ? CachedNetworkImage(
+              imageUrl: MediaDeliveryService.instance.resolveUrl(
+                thumb,
+                variant: MediaVariant.feedThumb,
+              ),
+              fit: BoxFit.cover,
+            ) 
                         : Container(color: C.dim),
                     ),
                     Padding(

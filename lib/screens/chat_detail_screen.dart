@@ -13,6 +13,8 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:async';
 import '../widgets/follow_sync_button.dart';
 import '../widgets/live_gift_sheet.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import '../services/media_delivery_service.dart';
 
 class ChatDetailScreen extends StatefulWidget {
   final AppState state;
@@ -225,7 +227,12 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                   ),
                   image: !conv.isSupport && conv.otherAvatar != null
                       ? DecorationImage(
-                          image: NetworkImage(conv.otherAvatar!),
+                          image: CachedNetworkImageProvider(
+                            MediaDeliveryService.instance.resolveUrl(
+                              conv.otherAvatar!,
+                              variant: MediaVariant.avatarSmall,
+                            ),
+                          ),
                           fit: BoxFit.cover,
                         )
                       : null,
@@ -1040,12 +1047,13 @@ class _MsgInput extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 12, 16, 24),
+      padding: const EdgeInsets.fromLTRB(10, 10, 16, 10),
       decoration: BoxDecoration(
         color: Colors.black.withOpacity(.8),
         border: Border(top: BorderSide(color: C.text.withOpacity(.05))),
       ),
       child: SafeArea(
+        top: false,
         child: Row(
           children: [
             IconButton(

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Necxa Flutter</string>
+	<string>NECXA</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -66,5 +66,7 @@
 	<string>Necxa requires GPS access to capture the exact physical location of the property being listed.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Necxa requires microphone access to record and send voice notes in chat.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Necxa uses your contacts to help you find and chat with friends already on Necxa.</string>
 </dict>
 </plist>

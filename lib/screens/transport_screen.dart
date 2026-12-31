@@ -9,6 +9,7 @@ import '../models/transport_models.dart';
 import '../services/logistics_engine.dart';
 import '../services/commerce_service.dart';
 import '../services/local_db_service.dart';
+import '../services/media_delivery_service.dart';
 
 class TransportScreen extends StatefulWidget {
   final AppState state;
@@ -1283,7 +1284,11 @@ class _BuyerCommerceOrderCardState extends State<_BuyerCommerceOrderCard> {
                                 child: const Icon(Icons.inventory_2_outlined),
                               )
                             : CachedNetworkImage(
-                                imageUrl: thumbUrl,
+                                imageUrl: MediaDeliveryService.instance
+                                    .resolveUrl(
+                                      thumbUrl,
+                                      variant: MediaVariant.listingThumb,
+                                    ),
                                 fit: BoxFit.cover,
                                 memCacheWidth: 160,
                                 memCacheHeight: 160,
@@ -1957,7 +1962,12 @@ class _EcomOrderCardState extends State<_EcomOrderCard> {
                   borderRadius: BorderRadius.circular(8),
                   image: data['product_thumbnail'] != null
                       ? DecorationImage(
-                          image: NetworkImage(data['product_thumbnail']),
+                          image: CachedNetworkImageProvider(
+                            MediaDeliveryService.instance.resolveUrl(
+                              data['product_thumbnail'].toString(),
+                              variant: MediaVariant.listingThumb,
+                            ),
+                          ),
                           fit: BoxFit.cover,
                         )
                       : null,

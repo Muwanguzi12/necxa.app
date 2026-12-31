@@ -32,6 +32,7 @@ import '../utils/community_comments.dart';
 import '../widgets/live_gift_sheet.dart';
 import '../services/discovery_search_service.dart';
 import '../services/filter_catalogue_service.dart';
+import '../services/media_delivery_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 String? _extractListingImageUrl(dynamic value) =>
@@ -2292,7 +2293,10 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
             fit: StackFit.expand,
             children: [
               CachedNetworkImage(
-                imageUrl: mediaUrl,
+                imageUrl: MediaDeliveryService.instance.resolveUrl(
+                  mediaUrl,
+                  variant: MediaVariant.feedThumb,
+                ),
                 fit: BoxFit.cover,
                 errorWidget: (context, error, stack) =>
                     _buildFallbackBackground(),
@@ -2350,7 +2354,10 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
                           alignment: Alignment.center,
                           children: [
                             CachedNetworkImage(
-                              imageUrl: mediaUrl,
+                              imageUrl: MediaDeliveryService.instance.resolveUrl(
+                                mediaUrl,
+                                variant: MediaVariant.feedStandard,
+                              ),
                               fit: BoxFit.contain,
                               placeholder: (context, url) => Center(
                                 child: CircularProgressIndicator(
@@ -3645,7 +3652,12 @@ class _ReelItemState extends State<_ReelItem> with TickerProviderStateMixin {
               radius: 21,
               backgroundColor: const Color(0xFF0A0F2C),
               backgroundImage: photoUrl != null && photoUrl.isNotEmpty
-                  ? CachedNetworkImageProvider(photoUrl)
+                  ? CachedNetworkImageProvider(
+                      MediaDeliveryService.instance.resolveUrl(
+                        photoUrl,
+                        variant: MediaVariant.avatarSmall,
+                      ),
+                    )
                   : null,
               child: photoUrl == null || photoUrl.isEmpty
                   ? Text(

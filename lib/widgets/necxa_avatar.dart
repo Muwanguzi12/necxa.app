@@ -3,6 +3,7 @@ import '../theme.dart';
 import '../app_state.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import '../services/media_delivery_service.dart';
 
 class NecxaAvatar extends StatelessWidget {
   final String? url;
@@ -74,7 +75,12 @@ class NecxaAvatar extends StatelessWidget {
             color: C.card2,
             child: finalUrl != null && finalUrl.isNotEmpty
                 ? CachedNetworkImage(
-                    imageUrl: finalUrl,
+                    imageUrl: MediaDeliveryService.instance.resolveUrl(
+                      finalUrl,
+                      variant: size <= 64
+                          ? MediaVariant.avatarSmall
+                          : MediaVariant.avatarMedium,
+                    ),
                     fit: BoxFit.cover,
                     width: size,
                     height: size,

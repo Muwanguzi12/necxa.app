@@ -9,6 +9,7 @@ import '../app_state.dart';
 import '../widgets/ai_chat_modal.dart';
 import '../models/property_container.dart';
 import '../services/device_health_service.dart';
+import '../services/media_delivery_service.dart';
 
 class HomeScreen extends StatelessWidget {
   final AppState state;
@@ -76,9 +77,10 @@ class HomeScreen extends StatelessWidget {
 
   // -- Nav --
   Widget _buildNav(BuildContext context) {
+    final topInset = MediaQuery.paddingOf(context).top;
     return Container(
       color: C.card,
-      padding: const EdgeInsets.fromLTRB(18, 52, 18, 12),
+      padding: EdgeInsets.fromLTRB(18, topInset > 0 ? topInset + 10 : 14, 18, 12),
       child: Row(
         children: [
           const NecxaLogo(size: 44, shadow: false),
@@ -140,21 +142,27 @@ class HomeScreen extends StatelessWidget {
             child: ListenableBuilder(
               listenable: state,
               builder: (context, _) {
-                final url = state.myProfile?['photo_url'];
+                final rawUrl = state.myProfile?['photo_url']?.toString();
+                final hasUrl = rawUrl != null && rawUrl.isNotEmpty;
                 return Container(
                   width: 36,
                   height: 36,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border: Border.all(color: C.brand, width: 1.5),
-                    image: url != null
+                    image: hasUrl
                         ? DecorationImage(
-                            image: NetworkImage(url),
+                            image: CachedNetworkImageProvider(
+                              MediaDeliveryService.instance.resolveUrl(
+                                rawUrl,
+                                variant: MediaVariant.avatarSmall,
+                              ),
+                            ),
                             fit: BoxFit.cover,
                           )
                         : null,
                   ),
-                  child: url == null
+                  child: !hasUrl
                       ? Icon(Icons.person, color: C.brand, size: 20)
                       : null,
                 );
@@ -482,16 +490,22 @@ class HomeScreen extends StatelessWidget {
 
   // -- Bottom Nav --
   Widget _buildBottomNav() {
-    return _BottomNav(
-      current: 'home',
-      savedCount: state.saved.length,
-      onTap: (t) {
-        if (t == 'community' && !kIsWeb) state.go('community');
-        if (t == 'live') state.go('live');
-        if (t == 'chat') state.go('chat');
-        if (t == 'home') state.go('home');
-        if (t == 'list') state.go('list');
-      },
+    return Container(
+      color: C.card,
+      child: SafeArea(
+        top: false,
+        child: _BottomNav(
+          current: 'home',
+          savedCount: state.saved.length,
+          onTap: (t) {
+            if (t == 'community' && !kIsWeb) state.go('community');
+            if (t == 'live') state.go('live');
+            if (t == 'chat') state.go('chat');
+            if (t == 'home') state.go('home');
+            if (t == 'list') state.go('list');
+          },
+        ),
+      ),
     );
   }
 }
@@ -926,7 +940,10 @@ class _PropertyCardState extends State<_PropertyCard> {
                                 duration: const Duration(milliseconds: 800),
                                 child: CachedNetworkImage(
                                   key: ValueKey<String>(p.core.images[_currentIndex]),
-                                  imageUrl: p.core.images[_currentIndex],
+                                  imageUrl: MediaDeliveryService.instance.resolveUrl(
+                                    p.core.images[_currentIndex],
+                                    variant: MediaVariant.listingCard,
+                                  ),
                                   fit: BoxFit.cover,
                                   width: double.infinity,
                                   height: double.infinity,

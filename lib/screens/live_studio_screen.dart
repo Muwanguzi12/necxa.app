@@ -27,6 +27,7 @@ import '../effects_engine/necxa_effects_engine.dart';
 import 'package:audioplayers/audioplayers.dart';
 import '../models/music_models.dart';
 import '../services/music_library_service.dart';
+import '../services/media_delivery_service.dart';
 
 enum _GuestJoinMode { video, audioOnly }
 
@@ -7896,7 +7897,13 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                                 ),
                                 backgroundImage: avatarUrl != null &&
                                         avatarUrl.isNotEmpty
-                                    ? NetworkImage(avatarUrl)
+                                    ? CachedNetworkImageProvider(
+                                        MediaDeliveryService.instance
+                                            .resolveUrl(
+                                              avatarUrl,
+                                              variant: MediaVariant.avatarSmall,
+                                            ),
+                                      )
                                     : null,
                                 child: avatarUrl == null || avatarUrl.isEmpty
                                     ? Text(
@@ -8109,12 +8116,15 @@ class _LiveStudioScreenState extends State<LiveStudioScreen>
                     return ListTile(
                       leading: ClipRRect(
                         borderRadius: BorderRadius.circular(8),
-                        child: Image.network(
-                          imageUrl,
+                        child: CachedNetworkImage(
+                          imageUrl: MediaDeliveryService.instance.resolveUrl(
+                            imageUrl,
+                            variant: MediaVariant.listingThumb,
+                          ),
                           width: 40,
                           height: 40,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
+                          errorWidget: (_, __, ___) => Container(
                             width: 40,
                             height: 40,
                             color: C.dim,
