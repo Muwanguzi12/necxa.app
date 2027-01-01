@@ -31,6 +31,8 @@ import 'package:flutter/foundation.dart';
 import 'dart:ui';
 import 'services/telemetry_service.dart';
 import 'services/notification_service.dart';
+import 'services/locale_sync_service.dart';
+import 'l10n/app_localizations.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:camera/camera.dart';
@@ -126,6 +128,7 @@ class _NecxaAppState extends State<NecxaApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _state.addListener(() => setState(() {}));
     _state.loadThemeMode();
+    LocaleSyncService.instance.syncDeviceLocale();
   }
 
   @override
@@ -133,6 +136,15 @@ class _NecxaAppState extends State<NecxaApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _state.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    final active = (locales != null && locales.isNotEmpty)
+        ? locales.first
+        : PlatformDispatcher.instance.locale;
+    LocaleSyncService.instance.syncDeviceLocale(locale: active);
+    setState(() {});
   }
 
   @override
@@ -148,6 +160,7 @@ class _NecxaAppState extends State<NecxaApp> with WidgetsBindingObserver {
       _state.checkInactivityLock();
       _state.syncVault();
       _state.resumeBackgroundSync();
+      LocaleSyncService.instance.syncDeviceLocale();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -178,6 +191,15 @@ class _NecxaAppState extends State<NecxaApp> with WidgetsBindingObserver {
       navigatorKey: navigatorKey,
       scrollBehavior: AppScrollBehavior(),
       title: 'NECXA',
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      localeResolutionCallback: (locale, supportedLocales) {
+        final code = LocaleSyncService.instance.resolveUiLanguageCode(locale);
+        return supportedLocales.firstWhere(
+          (l) => l.languageCode == code,
+          orElse: () => const Locale('en'),
+        );
+      },
       themeMode: _state.themeMode,
       theme: buildLightTheme(),
       darkTheme: buildDarkTheme(),

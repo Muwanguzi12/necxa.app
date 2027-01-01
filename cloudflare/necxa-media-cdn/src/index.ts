@@ -108,6 +108,33 @@ export default {
       );
     }
 
+    // Serve strictly allow-listed public campaign banners directly from R2 (no origin fallback).
+    if (/^\/campaigns\/v\d+\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(reqUrl.pathname)) {
+      if (!env.MEDIA_BUCKET) {
+        return deny("Campaign media bucket unavailable", 503);
+      }
+      const r2Key = reqUrl.pathname.slice(1);
+      const obj = await env.MEDIA_BUCKET.get(r2Key);
+      if (!obj) {
+        return deny("Campaign asset not found", 404);
+      }
+      const headers = new Headers();
+      obj.writeHttpMetadata(headers);
+      if (!headers.get("Content-Type")) {
+        headers.set("Content-Type", reqUrl.pathname.endsWith(".png") ? "image/png" : "image/jpeg");
+      }
+      headers.set("Cache-Control", `public, max-age=${BROWSER_TTL_SECONDS}, s-maxage=${EDGE_TTL_SECONDS}, immutable`);
+      headers.set("CDN-Cache-Control", `public, max-age=${EDGE_TTL_SECONDS}`);
+      headers.set("Access-Control-Allow-Origin", "*");
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("X-Necxa-Cache", "R2-CAMPAIGN");
+      headers.set("ETag", obj.httpEtag);
+      return new Response(request.method === "HEAD" ? null : obj.body, {
+        status: 200,
+        headers,
+      });
+    }
+
     if (!isAllowedPublicMediaPath(reqUrl.pathname)) {
       return deny("Path not eligible for public media CDN", 403);
     }
