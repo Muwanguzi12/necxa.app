@@ -78,7 +78,6 @@ dependencies {
     // need the same WebRTC API on their compile classpath.
     compileOnly("io.github.webrtc-sdk:android:144.7559.01")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
-    implementation(files("libs/ffmpeg-kit-min-gpl-6.0.3.aar"))
     implementation("com.arthenica:smart-exception-java:0.2.1")
 }
 
